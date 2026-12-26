@@ -54,7 +54,8 @@ export async function startFakeNut(answer: string) {
   return fake;
 }
 
-const hostKey = () => utils.generateKeyPairSync('ed25519').private;
+// Not ed25519: ssh2 generates a malformed key about 3 times in 1000
+const hostKey = () => utils.generateKeyPairSync('ecdsa', { bits: 256 }).private;
 
 interface FakeNodeOptions {
   log?: string[];
