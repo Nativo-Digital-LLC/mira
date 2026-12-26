@@ -1,6 +1,6 @@
 # Mira
 
-![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)
+![Version](https://img.shields.io/badge/version-3.0.0-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 Panel web autoalojado que vigila uno o varios UPS (con `apcupsd` o NUT) y apaga tus equipos por SSH, por fases, cuando un corte se alarga.
@@ -38,7 +38,7 @@ Necesitas `apcupsd` con su servidor NIS activo (puerto `3551`) o un servidor NUT
 ```yaml
 services:
   mira:
-    image: lsantiagond/mira:2
+    image: lsantiagond/mira:3
     ports:
       - "80:80"
     environment:

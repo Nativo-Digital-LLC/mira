@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Mira API
-  version: 2.0.0
+  version: 3.0.0
   description: |
     API del panel Mira. Las lecturas en vivo llegan por WebSocket en `/ws`, con los subprotocolos
     `mira` y el token de sesión. Mensajes: `snapshots`, `status`, `history_update`, `event` y
