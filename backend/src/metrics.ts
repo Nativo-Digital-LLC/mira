@@ -14,7 +14,7 @@ const GAUGES: [metric: string, variable: string, help: string][] = [
 export function renderMetrics(): string {
   const names = new Map(getUpsList().map(ups => [ups.id, ups.name]));
   const samples = getSnapshots().map(snapshot => {
-    const name = (names.get(snapshot.upsId) ?? '').replace(/[\\"]/g, '\\$&');
+    const name = (names.get(snapshot.upsId) ?? '').replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n');
     return { snapshot, labels: `{ups_id="${snapshot.upsId}",ups="${name}"}` };
   });
   const render = (metric: string, help: string, read: (item: typeof samples[number]['snapshot']) => number | null) => {

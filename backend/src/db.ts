@@ -1,5 +1,5 @@
 import { db } from './schema';
-import { decryptSecret, encryptSecret, isEncrypted, SECRET_MASK } from './secrets';
+import { decryptSecret, encryptSecret, hasSpareKeyFile, needsEncryption, SECRET_MASK } from './secrets';
 
 const HOUR_MS = 60 * 60_000;
 const RAW_HISTORY_MS = 48 * HOUR_MS;
@@ -75,6 +75,8 @@ export interface SwarmNode {
   enabled: number;
   mac: string | null;
   host_key: string | null;
+  /** 1 on the machine where Mira itself runs */
+  runs_mira: number;
   shutdown_at: number | null;
 }
 
@@ -93,6 +95,7 @@ export interface NodeInput {
   node_order: number;
   enabled: number;
   mac?: string | null;
+  runs_mira?: number;
 }
 
 export type AutomationTriggerType = 'time_since_outage' | 'battery_time_remaining' | 'battery_percentage';
@@ -135,36 +138,52 @@ export interface QueuedNotification {
 /** Settings that are encrypted at rest and never sent to clients. */
 export const SECRET_SETTINGS = new Set(['jwt_secret', 'vapid_private_key', 'resend_api_key', 'webhook_token']);
 
+/** True when the client left the credential untouched. */
+export function keepsSecret(incoming: string | null | undefined): boolean {
+  return incoming === undefined || incoming === SECRET_MASK;
+}
+
 /** Resolves an incoming credential: undefined or masked keeps the stored one, empty clears it. */
 function resolveSecret(incoming: string | null | undefined, stored: string | null): string | null {
-  if (incoming === undefined || incoming === SECRET_MASK) return stored;
+  if (keepsSecret(incoming)) return stored;
   return incoming ? encryptSecret(incoming) : null;
 }
 
-function encryptLegacySecrets(): void {
+/** Encrypts plaintext secrets from 1.x, and those written with a key that was replaced since. */
+function encryptPendingSecrets(): void {
   let changed = 0;
+  let unreadable = 0;
   const encryptColumn = (table: string, key: string, column: string, where = '1=1') => {
     const rows = db.prepare<[], { key: string | number; value: string | null }>(
       `SELECT ${key} AS key, ${column} AS value FROM ${table} WHERE ${where}`,
     ).all();
     for (const row of rows) {
-      if (!row.value || isEncrypted(row.value)) continue;
-      db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`).run(encryptSecret(row.value), row.key);
+      if (!row.value || !needsEncryption(row.value)) continue;
+      const plain = decryptSecret(row.value);
+      if (plain === null) {
+        unreadable++;
+        continue;
+      }
+      db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`).run(encryptSecret(plain), row.key);
       changed++;
     }
   };
   db.transaction(() => {
     encryptColumn('nodes', 'id', 'password');
     encryptColumn('nodes', 'id', 'private_key');
+    encryptColumn('ups', 'id', 'password');
     encryptColumn('settings', 'key', 'value', `key IN (${[...SECRET_SETTINGS].map(k => `'${k}'`).join(',')})`);
   })();
   if (changed) {
     db.exec('VACUUM'); // Drop pages that still hold the plaintext
     console.log(`[Secrets] ${changed} secreto(s) cifrado(s)`);
   }
+  if (hasSpareKeyFile() && !unreadable) {
+    console.log('[Secrets] Todo está cifrado con ENCRYPTION_KEY: guarda una copia de esa clave y borra secret.key');
+  }
 }
 
-encryptLegacySecrets();
+encryptPendingSecrets();
 
 // ── UPS ───────────────────────────────────────────────────────────────────────
 
@@ -404,18 +423,21 @@ export function upsertNode(input: NodeInput): SwarmNode | undefined {
     password: resolveSecret(input.password, stored?.password ?? null),
     private_key: resolveSecret(input.private_key, stored?.private_key ?? null),
     host_key: sameAddress ? stored!.host_key : null,
+    runs_mira: input.runs_mira ?? stored?.runs_mira ?? 0,
   };
+  // Mira runs on a single machine
+  if (row.runs_mira) db.prepare('UPDATE nodes SET runs_mira = 0').run();
   if (stored) {
     db.prepare(`
       UPDATE nodes SET ups_id=@ups_id, name=@name, host=@host, port=@port, user=@user, private_key=@private_key,
         password=@password, shutdown_cmd=@shutdown_cmd, ups_cmd=@ups_cmd, node_order=@node_order,
-        enabled=@enabled, mac=@mac, host_key=@host_key WHERE id=@id
+        enabled=@enabled, mac=@mac, host_key=@host_key, runs_mira=@runs_mira WHERE id=@id
     `).run({ ...row, id: stored.id });
     return getNode(stored.id);
   }
   const info = db.prepare(`
-    INSERT INTO nodes (ups_id, name, host, port, user, private_key, password, shutdown_cmd, ups_cmd, node_order, enabled, mac, host_key)
-    VALUES (@ups_id, @name, @host, @port, @user, @private_key, @password, @shutdown_cmd, @ups_cmd, @node_order, @enabled, @mac, @host_key)
+    INSERT INTO nodes (ups_id, name, host, port, user, private_key, password, shutdown_cmd, ups_cmd, node_order, enabled, mac, host_key, runs_mira)
+    VALUES (@ups_id, @name, @host, @port, @user, @private_key, @password, @shutdown_cmd, @ups_cmd, @node_order, @enabled, @mac, @host_key, @runs_mira)
   `).run(row);
   return getNode(Number(info.lastInsertRowid));
 }
@@ -491,6 +513,21 @@ export function getUserById(id: number): User | undefined {
 /** Finds the user that owns an unexpired reset token, given the token's hash. */
 export function getUserByResetToken(tokenHash: string): User | undefined {
   return db.prepare<[string, number], User>('SELECT * FROM users WHERE reset_token = ? AND reset_token_expires > ?').get(tokenHash, Date.now());
+}
+
+/** Returns the first user, the only one Mira creates. */
+export function getFirstUser(): User | undefined {
+  return db.prepare<[], User>('SELECT * FROM users ORDER BY id LIMIT 1').get();
+}
+
+/** Invalidates every open session of a user. */
+export function revokeSessions(id: number): void {
+  db.prepare('UPDATE users SET token_version = token_version + 1 WHERE id = ?').run(id);
+}
+
+/** True when an automation of a different UPS acts on the node. */
+export function isNodeUsedByOtherUps(nodeId: number, upsId: number): boolean {
+  return !!db.prepare('SELECT 1 FROM automations WHERE node_id = ? AND ups_id <> ? LIMIT 1').get(nodeId, upsId);
 }
 
 /** Changes the password, consumes the reset token and invalidates every open session. */

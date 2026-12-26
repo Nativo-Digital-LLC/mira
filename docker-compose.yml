@@ -5,7 +5,7 @@ services:
     ports:
       - "80:80"
     environment:
-      # Opcional: primer UPS. También se pueden añadir desde Configuración → UPS
+      # Opcional: primer UPS. También se pueden añadir desde Configuración → Equipos UPS
       - UPS_IP=${UPS_IP:-}
       - UPS_PORT=${UPS_PORT:-3551}
       - POLL_INTERVAL_MS=${POLL_INTERVAL_MS:-2000}
@@ -13,8 +13,11 @@ services:
       - PUBLIC_URL=${PUBLIC_URL:-}
       # Opcionales, ver README
       - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+      - JWT_SECRET=${JWT_SECRET:-}
       - METRICS_TOKEN=${METRICS_TOKEN:-}
       - SENTRY_DSN=${SENTRY_DSN:-}
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
+      - TZ=${TZ:-America/Santo_Domingo}
     volumes:
       - ups-data:/app/data
     restart: unless-stopped

@@ -12,7 +12,9 @@ export interface SwarmNode {
   node_order: number;
   enabled: number;
   mac: string | null;
+  /** SSH fingerprint, as `ssh-keygen -l` shows it */
   host_key: string | null;
+  runs_mira: number;
 }
 
 export interface Automation {

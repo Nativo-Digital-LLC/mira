@@ -1,13 +1,15 @@
-import { Button, Form, Input } from 'antd';
-import { Link, Navigate } from 'react-router-dom';
+import { Navigate } from 'react-router-dom';
+import { PasswordField } from '../../components/Field';
+import { PendingButton } from '../../components/PendingButton';
 import { useAuth, type User } from '../../contexts/auth';
 import { useSubmit } from '../../hooks/useSubmit';
 import { apiPost } from '../../lib/api';
+import { readForm } from '../../lib/form';
 import { AuthLayout, EmailField } from './AuthLayout';
 
 export function Login() {
   const { login, isSetup, token } = useAuth();
-  const { submit, isPending, error } = useSubmit(async (values: { email: string; password: string }) => {
+  const { submit, isPending, error } = useSubmit(async (values: Record<string, string>) => {
     const session = await apiPost<{ token: string; user: User }>('/api/auth/login', values);
     login(session.token, session.user);
   });
@@ -15,15 +17,12 @@ export function Login() {
   if (isSetup === false) return <Navigate to="/setup" replace />;
   if (token) return <Navigate to="/dashboard" replace />;
   return (
-    <AuthLayout title="Iniciar sesión" description="Accede al panel de Mira" error={error}>
-      <Form layout="vertical" onFinish={submit} requiredMark={false}>
+    <AuthLayout title="Iniciar sesión" description="Accede al panel de Mira" error={error} link={{ to: '/forgot-password', label: 'Olvidé mi contraseña' }}>
+      <form className="space-y-5" onSubmit={event => void submit(readForm(event))}>
         <EmailField />
-        <Form.Item name="password" label="Contraseña" rules={[{ required: true, message: 'Escribe tu contraseña' }]}>
-          <Input.Password autoComplete="current-password" />
-        </Form.Item>
-        <Button type="primary" htmlType="submit" block loading={isPending}>Entrar</Button>
-      </Form>
-      <Link to="/forgot-password" className="mt-4 block text-center text-sm text-primary underline">Olvidé mi contraseña</Link>
+        <PasswordField label="Contraseña" name="password" autoComplete="current-password" required />
+        <PendingButton type="submit" className="w-full" isPending={isPending}>Entrar</PendingButton>
+      </form>
     </AuthLayout>
   );
 }

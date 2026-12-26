@@ -1,5 +1,5 @@
 import { saveEvent, type EventSeverity, type UPSEvent } from './db';
-import { reportError } from './instrument';
+import { bestEffort } from './instrument';
 import { notify } from './notifications';
 
 interface EventInput {
@@ -22,17 +22,14 @@ export function onEvent(callback: EventListener): void {
   listener = callback;
 }
 
-/** Records an event, sends it to connected clients and queues its alerts. */
+/** Records an event, sends it to connected clients and queues its alerts. Never throws: a full disk must not stop a shutdown. */
 export function emitEvent({ upsId, alert = true, subject, ...fields }: EventInput): UPSEvent {
-  const event = saveEvent({ ups_id: upsId, timestamp: Date.now(), ...fields });
+  const timestamp = Date.now();
+  // The negative id marks an event that could not be stored, and is still unique for clients
+  let event: UPSEvent = { id: -timestamp, ups_id: upsId, timestamp, ...fields };
+  bestEffort('Eventos', () => { event = saveEvent({ ups_id: upsId, timestamp, ...fields }); });
   console.log(`[EVENT][UPS ${upsId}][${event.severity.toUpperCase()}] ${event.type}: ${event.description}`);
-  listener(event);
-  if (alert) {
-    try {
-      notify(event, subject);
-    } catch (err) {
-      reportError('Alertas', err); // A failing alert must never stop the monitoring
-    }
-  }
+  bestEffort('Tiempo real', () => listener(event));
+  if (alert) bestEffort('Alertas', () => notify(event, subject));
   return event;
 }

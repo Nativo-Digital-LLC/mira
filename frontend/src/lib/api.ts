@@ -19,7 +19,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   });
   if (!response.ok) {
     const message = await readError(response);
-    if (response.status === 401 && token) window.dispatchEvent(new CustomEvent(API_EVENT_UNAUTHORIZED));
+    // An answer to an old token says nothing about a newer session
+    if (response.status === 401 && localStorage.getItem(TOKEN_KEY) === token) window.dispatchEvent(new CustomEvent(API_EVENT_UNAUTHORIZED));
     throw new Error(message);
   }
   return response.json();

@@ -4,7 +4,8 @@ import { getSessionUser } from './auth';
 import { onEvent } from './events';
 import { getSnapshots, onMonitorMessage } from './monitor';
 
-const HEARTBEAT_MS = 30_000;
+const HEARTBEAT_MS = 10_000;
+const HEARTBEAT = JSON.stringify({ type: 'heartbeat' });
 const PROTOCOL = 'mira';
 
 interface Session {
@@ -24,6 +25,8 @@ export function attachLiveUpdates(server: Server): void {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024, handleProtocols: () => PROTOCOL });
 
   server.on('upgrade', (req, socket, head) => {
+    // Without a listener, a client that hangs up early would bring the whole process down
+    socket.on('error', () => socket.destroy());
     const token = readToken(req);
     if (!token || !getSessionUser(token)) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
@@ -45,6 +48,8 @@ export function attachLiveUpdates(server: Server): void {
       else if (!getSessionUser(session.token)) ws.close(4001, 'Unauthorized');
       session.alive = false;
       ws.ping();
+      // Browsers do not expose pings: this is how a tab knows the connection is not dead
+      if (ws.readyState === ws.OPEN) ws.send(HEARTBEAT);
     }
   }, HEARTBEAT_MS);
   server.on('close', () => clearInterval(heartbeat));

@@ -3,11 +3,31 @@ import { timing } from './config';
 import { getNodes, getSetting, setNodeShutdownAt, type SwarmNode } from './db';
 import { emitEvent } from './events';
 import { errorMessage, reportError } from './instrument';
-import { isReachable } from './ssh';
+import { probeNode } from './ssh';
 import { parseNumber, type UpsStatus } from './types';
 
 const MAX_WAKE_TRIES = 10;
-const wakeState = new Map<number, { tries: number; nextAt: number; busy: boolean }>();
+
+interface WakeState {
+  tries: number;
+  nextAt: number;
+  busy: boolean;
+  /** False until the node was seen off: one that is still shutting down looks alive */
+  wasDown: boolean;
+}
+
+const wakeState = new Map<number, WakeState>();
+
+function getState(nodeId: number): WakeState {
+  const state = wakeState.get(nodeId) ?? { tries: 0, nextAt: 0, busy: false, wasDown: false };
+  wakeState.set(nodeId, state);
+  return state;
+}
+
+/** Records that a node was confirmed to be off during the outage. */
+export function markNodeDown(nodeId: number): void {
+  getState(nodeId).wasDown = true;
+}
 
 /** Builds a Wake-on-LAN magic packet. */
 export function buildMagicPacket(mac: string): Buffer {
@@ -35,22 +55,28 @@ export function sendWake(node: SwarmNode): Promise<void> {
   });
 }
 
-async function wakeNode(node: SwarmNode, state: { tries: number; nextAt: number }): Promise<void> {
+async function wakeNode(node: SwarmNode, state: WakeState): Promise<void> {
   const event = { upsId: node.ups_id, type: 'NODE_WAKE', subject: node.id, value: node.host };
   const settled = () => {
     setNodeShutdownAt(node.id, null);
     wakeState.delete(node.id);
   };
-  if (await isReachable(node)) {
-    emitEvent({ ...event, severity: 'info', description: `${node.name} está encendido de nuevo` });
-    return settled();
+  if ((await probeNode(node)) === 'up') {
+    if (state.wasDown) {
+      emitEvent({ ...event, severity: 'info', description: `${node.name} está encendido de nuevo` });
+      return settled();
+    }
+    if (Date.now() - node.shutdown_at! > timing.slowShutdown) return settled(); // It never went down
+    state.nextAt = performance.now() + timing.wakeInterval;
+    return;
   }
+  state.wasDown = true;
   if (state.tries >= MAX_WAKE_TRIES) {
     emitEvent({ ...event, severity: 'warning', description: `${node.name} no respondió al encendido remoto` });
     return settled();
   }
   state.tries++;
-  state.nextAt = Date.now() + timing.wakeInterval;
+  state.nextAt = performance.now() + timing.wakeInterval;
   await sendWake(node);
   if (state.tries === 1) emitEvent({ ...event, severity: 'info', description: `Encendiendo ${node.name} por red` });
 }
@@ -67,9 +93,8 @@ export function wakeNodesAfterOutage(upsId: number, status: UpsStatus): void {
       setNodeShutdownAt(node.id, null);
       continue;
     }
-    const state = wakeState.get(node.id) ?? { tries: 0, nextAt: 0, busy: false };
-    wakeState.set(node.id, state);
-    if (state.busy || Date.now() < state.nextAt) continue;
+    const state = getState(node.id);
+    if (state.busy || performance.now() < state.nextAt) continue;
     state.busy = true;
     wakeNode(node, state)
       .catch(err => reportError('Encendido remoto', errorMessage(err)))
@@ -77,7 +102,7 @@ export function wakeNodesAfterOutage(upsId: number, status: UpsStatus): void {
   }
 }
 
-/** Drops pending wake attempts when the power goes out again. */
-export function resetWakeAttempts(): void {
-  wakeState.clear();
+/** Drops the pending wake attempts of a UPS when its power goes out again. */
+export function resetWakeAttempts(upsId: number): void {
+  for (const node of getNodes()) if (node.ups_id === upsId) wakeState.delete(node.id);
 }

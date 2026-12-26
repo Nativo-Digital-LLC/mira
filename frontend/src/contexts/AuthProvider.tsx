@@ -39,11 +39,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    // Signing in or out in another tab applies to this one too
+    const syncTabs = ({ key }: StorageEvent) => {
+      if (key !== null && key !== TOKEN_KEY && key !== USER_KEY) return;
+      setToken(localStorage.getItem(TOKEN_KEY));
+      setUser(readStoredUser());
+    };
+    window.addEventListener('storage', syncTabs);
     window.addEventListener(API_EVENT_UNAUTHORIZED, logout);
     void checkSetupStatus();
     // Only a 401 ends the session, through the event above; a network failure must not
     if (localStorage.getItem(TOKEN_KEY)) apiGet<User>('/api/auth/me').then(setUser, () => undefined);
-    return () => window.removeEventListener(API_EVENT_UNAUTHORIZED, logout);
+    return () => {
+      window.removeEventListener('storage', syncTabs);
+      window.removeEventListener(API_EVENT_UNAUTHORIZED, logout);
+    };
   }, [checkSetupStatus, logout]);
 
   return (

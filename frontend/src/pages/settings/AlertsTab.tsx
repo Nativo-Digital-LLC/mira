@@ -1,7 +1,12 @@
-import { Alert, App, Button, Form, Input, Select, Switch } from 'antd';
 import { useState } from 'react';
+import { SecretField, SelectField, TextField } from '../../components/Field';
+import { Notice } from '../../components/Notice';
+import { PendingButton } from '../../components/PendingButton';
+import { Switch } from '../../components/ui/switch';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { useSubmit } from '../../hooks/useSubmit';
 import { apiPost } from '../../lib/api';
+import { readForm } from '../../lib/form';
 import { EVENT_LABELS } from '../../lib/ups';
 import { PushSettings } from './PushSettings';
 import type { Meta, Settings } from './types';
@@ -12,7 +17,7 @@ interface AlertsTabProps {
   settings: Settings;
   meta: Meta;
   alertTypes: string[];
-  saveSettings: (updates: Settings) => Promise<void>;
+  saveSettings: (updates: Settings) => Promise<boolean>;
 }
 
 interface TestResult {
@@ -22,88 +27,90 @@ interface TestResult {
 }
 
 function ChannelsForm({ settings, meta, saveSettings }: Omit<AlertsTabProps, 'alertTypes'>) {
+  const [saveCount, setSaveCount] = useState(0); // Empties the secrets already saved
+  const { submit, isPending } = useSubmit(async (values: Settings) => { if (await saveSettings(values)) setSaveCount(count => count + 1); });
   return (
-    <Form<Settings> layout="vertical" initialValues={settings} onFinish={values => void saveSettings(values)} className="max-w-2xl">
-      <h2 className="mb-4 font-medium">Correo (Resend)</h2>
-      <Form.Item name="resend_api_key" label="API key"><Input.Password autoComplete="new-password" /></Form.Item>
-      <Form.Item name="resend_from" label="Remitente"><Input placeholder="Mira <alertas@tudominio.com>" /></Form.Item>
-      <Form.Item name="resend_to" label="Destinatarios, separados por comas"><Input /></Form.Item>
-      <Form.Item
-        name="public_url" label="Dirección pública de Mira"
-        extra={meta.publicUrlFromEnv ? 'La define la variable PUBLIC_URL.' : 'Necesaria para recuperar la contraseña por correo.'}
-        rules={[{ type: 'url', message: 'Escribe una dirección completa, con http:// o https://' }]}
-      >
-        <Input disabled={meta.publicUrlFromEnv} placeholder="https://mira.tudominio.com" />
-      </Form.Item>
-      <h2 className="mb-4 mt-8 font-medium">Webhook o ntfy</h2>
-      <p className="mb-4 text-sm text-muted">Un servidor en tu red local sigue avisando aunque el corte te deje sin Internet.</p>
-      <div className="grid gap-x-4 sm:grid-cols-3">
-        <Form.Item name="webhook_format" label="Formato"><Select options={[{ value: 'json', label: 'JSON' }, { value: 'ntfy', label: 'ntfy' }]} /></Form.Item>
-        <Form.Item name="webhook_url" label="URL" className="sm:col-span-2" rules={[{ type: 'url', message: 'La URL no es válida' }]}><Input placeholder="http://192.168.1.5/mira" /></Form.Item>
-      </div>
-      <Form.Item name="webhook_token" label="Token (opcional)"><Input.Password autoComplete="new-password" /></Form.Item>
-      <Button type="primary" htmlType="submit">Guardar</Button>
-    </Form>
+    <form className="space-y-10" onSubmit={event => void submit(readForm(event))}>
+      <section className="space-y-5">
+        <h2 className="text-xl font-semibold">Correo (Resend)</h2>
+        <SecretField key={`key-${saveCount}`} label="API key" name="resend_api_key" isStored={!!settings.resend_api_key} />
+        <TextField label="Remitente" name="resend_from" placeholder="Mira <alertas@tudominio.com>" defaultValue={settings.resend_from} />
+        <TextField label="Destinatarios, separados por comas" name="resend_to" defaultValue={settings.resend_to} />
+        <TextField
+          label="Dirección pública de Mira" name="public_url" type="url" disabled={meta.publicUrlFromEnv} placeholder="https://mira.tudominio.com" defaultValue={settings.public_url}
+          help={meta.publicUrlFromEnv ? 'La define la variable PUBLIC_URL.' : 'Necesaria para recuperar la contraseña por correo.'}
+        />
+      </section>
+      <section className="space-y-5">
+        <div>
+          <h2 className="text-xl font-semibold">Webhook o ntfy</h2>
+          <p className="mt-1 text-muted-foreground">Un servidor en tu red local sigue avisando aunque el corte te deje sin Internet.</p>
+        </div>
+        <div className="grid gap-5 sm:grid-cols-3">
+          <SelectField label="Formato" name="webhook_format" defaultValue={settings.webhook_format} options={[{ value: 'json', label: 'JSON' }, { value: 'ntfy', label: 'ntfy' }]} />
+          <TextField label="URL" name="webhook_url" type="url" className="sm:col-span-2" placeholder="http://192.168.1.5/mira" defaultValue={settings.webhook_url} />
+        </div>
+        <SecretField key={`token-${saveCount}`} label="Token (opcional)" name="webhook_token" isStored={!!settings.webhook_token} />
+      </section>
+      <PendingButton type="submit" isPending={isPending}>Guardar</PendingButton>
+    </form>
   );
 }
 
-function TestButton() {
+function TestAlerts() {
   const [results, setResults] = useState<TestResult[]>([]);
   const { submit, isPending, error } = useSubmit(async () => {
     setResults((await apiPost<{ results: TestResult[] }>('/api/alerts/test')).results);
   });
   return (
-    <div className="max-w-2xl space-y-3">
-      <Button loading={isPending} onClick={() => void submit(undefined)}>Enviar alerta de prueba</Button>
-      {error && <Alert type="error" showIcon title={error} />}
+    <section className="space-y-3">
+      <h2 className="text-xl font-semibold">Probar los canales</h2>
+      <PendingButton variant="outline" isPending={isPending} onClick={() => void submit(undefined)}>Enviar alerta de prueba</PendingButton>
+      {error && <Notice type="error" title={error} />}
       {results.map(result => (
-        <Alert key={result.channel} showIcon type={result.ok ? 'success' : result.message === 'sin configurar' ? 'info' : 'error'} title={`${result.channel}: ${result.message}`} />
+        <Notice key={result.channel} type={result.ok ? 'success' : result.message === 'sin configurar' ? 'info' : 'error'} title={`${result.channel}: ${result.message}`} />
       ))}
-    </div>
+    </section>
   );
 }
 
 /** Alert channels and which events use each one. */
 export function AlertsTab({ settings, meta, alertTypes, saveSettings }: AlertsTabProps) {
-  const { message } = App.useApp();
   return (
-    <div className="space-y-8">
-      <ChannelsForm settings={settings} meta={meta} saveSettings={saveSettings} />
-      <section className="space-y-4">
-        <h2 className="font-medium">Notificaciones push</h2>
-        <PushSettings />
-      </section>
-      <TestButton />
-      <section>
-        <h2 className="mb-2 font-medium">Qué eventos avisan</h2>
-        <div className="overflow-x-auto">
-          <table className="w-full max-w-2xl text-sm">
-            <thead>
-              <tr className="border-b border-surface-container-highest text-muted">
-                <th scope="col" className="py-2 pr-4 text-left font-medium">Evento</th>
-                {CHANNELS.map(([channel, label]) => <th key={channel} scope="col" className="px-3 font-medium">{label}</th>)}
-              </tr>
-            </thead>
-            <tbody>
-              {alertTypes.map(type => (
-                <tr key={type} className="border-b border-surface-container-highest">
-                  <th scope="row" className="py-2.5 pr-4 text-left font-normal">{EVENT_LABELS[type] ?? type}</th>
-                  {CHANNELS.map(([channel, label]) => {
-                    const key = `alert_${channel}_${type}`;
-                    return (
-                      <td key={channel} className="px-3 text-center">
-                        <Switch
-                          size="small" aria-label={`${EVENT_LABELS[type] ?? type}: ${label}`} checked={settings[key] === '1'}
-                          onChange={checked => { message.destroy(); void saveSettings({ [key]: checked ? '1' : '0' }); }}
-                        />
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+    <div className="grid items-start gap-x-16 gap-y-10 lg:grid-cols-2">
+      <div className="min-w-0 space-y-10">
+        <ChannelsForm settings={settings} meta={meta} saveSettings={saveSettings} />
+        <section className="space-y-3">
+          <h2 className="text-xl font-semibold">Notificaciones push</h2>
+          <PushSettings />
+        </section>
+        <TestAlerts />
+      </div>
+      <section className="min-w-0">
+        <h2 className="mb-3 text-xl font-semibold">Qué eventos avisan</h2>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">Evento</TableHead>
+              {CHANNELS.map(([channel, label]) => <TableHead key={channel} scope="col" className="px-2 text-center">{label}</TableHead>)}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {alertTypes.map(type => (
+              <TableRow key={type}>
+                <TableHead scope="row" className="py-2 font-normal whitespace-normal text-foreground">{EVENT_LABELS[type] ?? type}</TableHead>
+                {CHANNELS.map(([channel, label]) => {
+                  const key = `alert_${channel}_${type}`;
+                  return (
+                    <TableCell key={channel} className="px-2 text-center">
+                      <Switch aria-label={`${EVENT_LABELS[type] ?? type}: ${label}`} checked={settings[key] === '1'} onCheckedChange={checked => void saveSettings({ [key]: checked ? '1' : '0' })} />
+                    </TableCell>
+                  );
+                })}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </section>
     </div>
   );

@@ -1,6 +1,7 @@
 import './instrument';
 import http from 'http';
 import { createApp } from './app';
+import { announceSetupCode } from './auth';
 import { config } from './config';
 import { rollUpAndPrune, syncEnvUps } from './db';
 import { reportError } from './instrument';
@@ -26,7 +27,10 @@ const server = http.createServer(createApp());
 attachLiveUpdates(server);
 startMonitors();
 startNotificationWorker();
-server.listen(config.port, () => console.log(`[Mira] Escuchando en el puerto ${config.port}`));
+server.listen(config.port, () => {
+  console.log(`[Mira] Escuchando en el puerto ${config.port}`);
+  announceSetupCode();
+});
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => {

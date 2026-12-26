@@ -2,8 +2,9 @@ import express, { type Response } from 'express';
 import { getPublicUrl } from './auth';
 import { config } from './config';
 import {
-  addPushSubscription, deleteAutomation, deleteNode, deleteUps, getAutomations, getEvents, getHistory, getHourlyHistory,
-  getNode, getNodes, getSetting, getUps, getUpsList, isNodeInUse, isUpsInUse, removePushSubscription, setNodeHostKey,
+  addPushSubscription, deleteAutomation, deleteNode, deleteUps, getAutomation, getAutomations, getEvents, getHistory, getHourlyHistory,
+  getNode, getNodes, getSetting, getUps, getUpsList, isNodeInUse, isNodeUsedByOtherUps, isUpsInUse, keepsSecret,
+  removePushSubscription, setNodeHostKey,
   setSetting, upsertAutomation, upsertNode, upsertUps, SECRET_SETTINGS, type SwarmNode, type Ups,
 } from './db';
 import { errorMessage } from './instrument';
@@ -15,7 +16,7 @@ import {
 } from './schemas';
 import { SECRET_MASK } from './secrets';
 import { simulateSequence } from './shutdown';
-import { findPrivateKeyProblem, testConnection } from './ssh';
+import { findPrivateKeyProblem, formatFingerprint, testConnection } from './ssh';
 import { sendWake } from './wake';
 
 const RAW_HISTORY_HOURS = 24;
@@ -26,7 +27,12 @@ export const apiRouter = express.Router();
 
 const mask = (secret: string | null) => (secret ? SECRET_MASK : null);
 const toClientUps = (ups: Ups) => ({ ...ups, password: mask(ups.password) });
-const toClientNode = (node: SwarmNode) => ({ ...node, password: mask(node.password), private_key: mask(node.private_key) });
+const toClientNode = (node: SwarmNode) => ({
+  ...node, password: mask(node.password), private_key: mask(node.private_key), host_key: node.host_key && formatFingerprint(node.host_key),
+});
+
+/** Otherwise a stolen session could have Mira hand a stored credential to another machine. */
+const SECRET_NEEDED = 'Al cambiar la dirección hay que volver a escribir la contraseña o el token guardado.';
 
 function sendNotFound(res: Response, what: string): void {
   res.status(404).json({ error: `${what} no existe` });
@@ -43,6 +49,13 @@ apiRouter.get('/ups', (_req, res) => {
 });
 
 apiRouter.post('/ups', validateBody(upsSchema), (req, res) => {
+  const stored = req.body.id ? getUps(req.body.id) : undefined;
+  const isMoved = !!stored && !stored.from_env
+    && (stored.host !== req.body.host || stored.port !== req.body.port || stored.kind !== req.body.kind);
+  if (isMoved && stored.password && keepsSecret(req.body.password)) {
+    res.status(400).json({ error: SECRET_NEEDED });
+    return;
+  }
   const ups = upsertUps(req.body);
   if (!ups) return sendNotFound(res, 'El UPS');
   restartMonitor(ups.id);
@@ -69,7 +82,7 @@ apiRouter.delete('/ups/:id', (req, res) => {
 apiRouter.post('/ups/:id/simulate', async (req, res) => {
   const id = idParam.parse(req.params.id);
   if (!getUps(id)) return sendNotFound(res, 'El UPS');
-  res.json({ phases: await simulateSequence(id) });
+  res.json(await simulateSequence(id));
 });
 
 // ── Readings ──────────────────────────────────────────────────────────────────
@@ -83,12 +96,14 @@ apiRouter.get('/status', (req, res) => {
 
 apiRouter.get('/history', (req, res) => {
   const { ups, hours } = historyQuery.parse(req.query);
+  if (!getUps(ups)) return sendNotFound(res, 'El UPS');
   const since = Date.now() - hours * HOUR_MS;
   res.json(hours <= RAW_HISTORY_HOURS ? getHistory(ups, since) : getHourlyHistory(ups, since));
 });
 
 apiRouter.get('/events', (req, res) => {
   const { ups, limit } = eventsQuery.parse(req.query);
+  if (!getUps(ups)) return sendNotFound(res, 'El UPS');
   res.json(getEvents(ups, limit));
 });
 
@@ -96,7 +111,7 @@ apiRouter.get('/events', (req, res) => {
 
 const VISIBLE_SETTINGS: Record<string, string> = {
   resend_api_key: '', resend_from: '', resend_to: '', webhook_url: '', webhook_format: 'json', webhook_token: '',
-  public_url: '', automation_enabled: '0', shutdown_wait_seconds: '120', wol_min_charge: '50', wol_broadcast: '',
+  public_url: '', automation_enabled: '0', shutdown_wait_seconds: '120', command_timeout_seconds: '300', wol_min_charge: '50', wol_broadcast: '',
 };
 
 apiRouter.get('/settings', (_req, res) => {
@@ -108,6 +123,13 @@ apiRouter.get('/settings', (_req, res) => {
 });
 
 apiRouter.post('/settings', validateBody(settingsSchema), (req, res) => {
+  const { webhook_url: url, webhook_token: webhookToken } = req.body;
+  const originOf = (address: string) => (address ? new URL(address).origin : '');
+  const isWebhookMoved = !!url && originOf(url) !== originOf(getSetting('webhook_url'));
+  if (isWebhookMoved && getSetting('webhook_token') && keepsSecret(webhookToken)) {
+    res.status(400).json({ error: SECRET_NEEDED });
+    return;
+  }
   for (const [key, value] of Object.entries(req.body as Record<string, string | undefined>)) {
     if (value === undefined || value === SECRET_MASK) continue;
     setSetting(key, value);
@@ -129,6 +151,16 @@ apiRouter.post('/nodes', validateBody(nodeSchema), (req, res) => {
     res.status(400).json({ error: keyProblem });
     return;
   }
+  const stored = req.body.id ? getNode(req.body.id) : undefined;
+  const isMoved = !!stored && (stored.host !== req.body.host || stored.port !== req.body.port);
+  if (isMoved && stored.password && keepsSecret(req.body.password)) {
+    res.status(400).json({ error: SECRET_NEEDED });
+    return;
+  }
+  if (stored && isNodeUsedByOtherUps(stored.id, upsId)) {
+    res.status(409).json({ error: 'El nodo tiene automatizaciones de otro UPS. Elimínalas o cámbialas primero.' });
+    return;
+  }
   const node = upsertNode(req.body);
   if (!node) return sendNotFound(res, 'El nodo');
   res.json(toClientNode(node));
@@ -136,6 +168,7 @@ apiRouter.post('/nodes', validateBody(nodeSchema), (req, res) => {
 
 apiRouter.delete('/nodes/:id', (req, res) => {
   const id = idParam.parse(req.params.id);
+  if (!getNode(id)) return sendNotFound(res, 'El nodo');
   if (isNodeInUse(id)) {
     res.status(409).json({ error: 'El nodo tiene automatizaciones. Elimínalas o cámbialas de nodo primero.' });
     return;
@@ -151,7 +184,9 @@ apiRouter.post('/nodes/:id/test-ssh', async (req, res) => {
 });
 
 apiRouter.post('/nodes/:id/forget-host-key', (req, res) => {
-  setNodeHostKey(idParam.parse(req.params.id), null);
+  const id = idParam.parse(req.params.id);
+  if (!getNode(id)) return sendNotFound(res, 'El nodo');
+  setNodeHostKey(id, null);
   res.json({ ok: true });
 });
 
@@ -183,14 +218,24 @@ apiRouter.post('/automations', validateBody(automationSchema), (req, res) => {
     res.status(400).json({ error: 'Dentro de Docker no se puede controlar el equipo anfitrión. Elige un nodo.' });
     return;
   }
-  if (nodeId !== null && !getNode(nodeId)) return sendNotFound(res, 'El nodo');
+  if (nodeId !== null) {
+    const node = getNode(nodeId);
+    if (!node) return sendNotFound(res, 'El nodo');
+    // Mira would turn it back on as soon as its own UPS had power, in the middle of the outage
+    if (node.ups_id !== upsId) {
+      res.status(400).json({ error: 'El nodo está conectado a otro UPS. Elige uno de este UPS.' });
+      return;
+    }
+  }
   const automation = upsertAutomation(req.body);
   if (!automation) return sendNotFound(res, 'La automatización');
   res.json(automation);
 });
 
 apiRouter.delete('/automations/:id', (req, res) => {
-  deleteAutomation(idParam.parse(req.params.id));
+  const id = idParam.parse(req.params.id);
+  if (!getAutomation(id)) return sendNotFound(res, 'La automatización');
+  deleteAutomation(id);
   res.json({ ok: true });
 });
 

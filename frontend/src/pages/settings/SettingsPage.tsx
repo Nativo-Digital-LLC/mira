@@ -1,14 +1,21 @@
-import { Alert, App, Button, Spin, Tabs } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { PageHeader } from '../../components/Card';
+import { Link, Navigate, useParams } from 'react-router-dom';
+import { toast } from 'sonner';
+import { LoadError, Loading } from '../../components/Notice';
+import { PageHeader } from '../../components/Reading';
 import { useAuth } from '../../contexts/auth';
 import type { LiveUps } from '../../hooks/useLiveUps';
 import { apiGet, apiPost, getErrorMessage } from '../../lib/api';
+import { AccountTab } from './AccountTab';
 import { AlertsTab } from './AlertsTab';
 import { AutomationTab } from './AutomationTab';
 import type { Meta, Settings } from './types';
 import { UpsTab } from './UpsTab';
+
+const TABS = [{ key: 'automation', label: 'Apagado automático' }, { key: 'alerts', label: 'Alertas' }, { key: 'ups', label: 'Equipos UPS' }, { key: 'account', label: 'Cuenta' }];
+/** Never shown again once saved */
+const SECRETS = ['resend_api_key', 'webhook_token'];
+const SECRET_MASK = '••••';
 
 interface LoadedSettings {
   settings: Settings;
@@ -19,9 +26,7 @@ interface LoadedSettings {
 /** Settings screen, with one tab per area. */
 export default function SettingsPage({ live }: { live: LiveUps }) {
   const { tab = 'automation' } = useParams();
-  const navigate = useNavigate();
-  const { user, logout } = useAuth();
-  const { message } = App.useApp();
+  const { user } = useAuth();
   const [loaded, setLoaded] = useState<LoadedSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,32 +38,43 @@ export default function SettingsPage({ live }: { live: LiveUps }) {
   ), []);
   useEffect(() => { void load(); }, [load]);
 
+  // Shown at once, and taken back if the server refuses
   const saveSettings = async (updates: Settings) => {
+    const apply = (values: Settings) => setLoaded(previous => previous && { ...previous, settings: { ...previous.settings, ...values } });
+    const before = Object.fromEntries(Object.keys(updates).map(key => [key, loaded?.settings[key] ?? '']));
+    apply(Object.fromEntries(Object.entries(updates).map(([key, value]) => [key, SECRETS.includes(key) && value ? SECRET_MASK : value])));
     try {
       await apiPost('/api/settings', updates);
-      setLoaded(previous => previous && { ...previous, settings: { ...previous.settings, ...updates } });
-      message.success('Guardado');
+      toast.success('Guardado', { id: 'settings' });
+      return true;
     } catch (reason) {
-      message.error(getErrorMessage(reason));
+      apply(before);
+      toast.error(getErrorMessage(reason), { id: 'settings' });
+      return false;
     }
   };
 
+  if (!TABS.some(({ key }) => key === tab)) return <Navigate to="/settings/automation" replace />;
+
   return (
     <>
-      <PageHeader title="Configuración" description={`Sesión de ${user?.email ?? ''}`} />
-      {error && <Alert type="error" showIcon title="No se pudo cargar la configuración" description={error} action={<Button onClick={() => void load()}>Reintentar</Button>} />}
-      {!loaded && !error && <Spin className="block py-20" />}
-      {loaded && (
-        <Tabs
-          activeKey={tab} onChange={key => navigate(`/settings/${key}`, { replace: true })}
-          items={[
-            { key: 'automation', label: 'Automatización', children: <AutomationTab live={live} settings={loaded.settings} inDocker={loaded.meta.inDocker} saveSettings={saveSettings} /> },
-            { key: 'alerts', label: 'Alertas', children: <AlertsTab {...loaded} saveSettings={saveSettings} /> },
-            { key: 'ups', label: 'UPS', children: <UpsTab live={live} /> },
-          ]}
-        />
-      )}
-      <Button className="md:!hidden" onClick={logout}>Cerrar sesión</Button>
+      <PageHeader title="Configuración"><p className="break-all text-muted-foreground">Sesión de {user?.email}</p></PageHeader>
+      <nav aria-label="Secciones de configuración" className="flex gap-5 overflow-x-auto border-b md:gap-7">
+        {TABS.map(({ key, label }) => (
+          <Link
+            key={key} to={`/settings/${key}`} replace aria-current={tab === key ? 'page' : undefined}
+            className={`flex h-12 shrink-0 items-center border-b-2 font-medium -outline-offset-2 transition-colors ${tab === key ? 'border-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+          >
+            {label}
+          </Link>
+        ))}
+      </nav>
+      {tab === 'account' && <AccountTab />}
+      {error && tab !== 'account' && <LoadError title="No se pudo cargar la configuración" error={error} onRetry={load} />}
+      {!loaded && !error && tab !== 'account' && <Loading />}
+      {loaded && tab === 'automation' && <AutomationTab live={live} settings={loaded.settings} inDocker={loaded.meta.inDocker} saveSettings={saveSettings} />}
+      {loaded && tab === 'alerts' && <AlertsTab {...loaded} saveSettings={saveSettings} />}
+      {loaded && tab === 'ups' && <UpsTab live={live} />}
     </>
   );
 }

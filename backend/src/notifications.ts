@@ -147,7 +147,8 @@ async function sendWebhook(payload: MessagePayload): Promise<void> {
     headers['content-type'] = 'application/json';
     body = JSON.stringify(payload);
   }
-  const response = await fetch(target, { method: 'POST', headers, body, signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
+  // A redirect could lead the token and the alert to an address nobody chose
+  const response = await fetch(target, { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
   if (!response.ok) failWithStatus(response.status, `el servidor respondió ${response.status}`);
 }
 

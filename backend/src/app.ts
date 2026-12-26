@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { ZodError } from 'zod';
 import { apiRouter } from './api';
+import { auditWrites } from './audit';
 import { authenticateToken, authRouter } from './auth';
 import { config } from './config';
 import { pingDatabase } from './db';
@@ -18,7 +19,7 @@ function isMetricsRequestAllowed(req: Request): boolean {
 export function createApp(): express.Express {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 'loopback'); // nginx runs in the same container
+  app.set('trust proxy', ['loopback', ...config.trustedProxies]); // nginx runs in the same container
   app.use(express.json({ limit: '100kb' }));
 
   app.get('/health', (_req, res) => {
@@ -38,6 +39,7 @@ export function createApp(): express.Express {
     res.type('text/plain; version=0.0.4').send(renderMetrics());
   });
 
+  app.use('/api', auditWrites);
   app.use('/api/auth', authRouter);
   app.use('/api', authenticateToken, apiRouter);
   app.use((_req, res) => { res.status(404).json({ error: 'Ruta no encontrada' }); });

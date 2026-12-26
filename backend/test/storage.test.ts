@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 const dataDir = process.env.DATA_DIR!;
 const file = path.join(dataDir, 'ups.db');
@@ -39,7 +39,7 @@ it('migrates a v1 database without losing data, encrypts its secrets and aggrega
   const bytes = fs.readFileSync(file).toString('latin1');
   expect(bytes).not.toContain('legacy-password');
   expect(bytes).not.toContain('legacy-jwt-secret');
-  expect(fs.statSync(path.join(dataDir, 'secret.key')).mode & 0o777).toBe(0o600);
+  for (const name of ['secret.key', 'ups.db']) expect(fs.statSync(path.join(dataDir, name)).mode & 0o777, name).toBe(0o600);
 
   db.rollUpAndPrune();
   db.rollUpAndPrune();
@@ -55,4 +55,32 @@ it('keeps env and manual UPS definitions apart', async () => {
   expect(db.upsertUps(input)).toMatchObject({ name: 'Rack', host: '10.0.0.2' });
   db.syncEnvUps('', 3551);
   expect(db.upsertUps(input)!.host).toBe('hacked');
+});
+
+it('refuses to start empty next to a 1.x database', async () => {
+  const { assertNoOrphanDatabase } = await import('../src/schema');
+  const missing = path.join(dataDir, 'nowhere', 'ups.db');
+  expect(() => assertNoOrphanDatabase(missing, file)).toThrow('1.x');
+  expect(() => assertNoOrphanDatabase(file, file)).not.toThrow();
+  expect(() => assertNoOrphanDatabase(missing, missing)).not.toThrow();
+});
+
+it('moves existing secrets to a new ENCRYPTION_KEY, and only uses strong ones', async () => {
+  const reload = async (key?: string) => {
+    if (key) vi.stubEnv('ENCRYPTION_KEY', key);
+    (await import('../src/schema')).db.close();
+    vi.resetModules();
+    return import('../src/db');
+  };
+  const stored = () => new Database(file, { readonly: true }).prepare('SELECT password FROM nodes').pluck().get();
+  const original = stored();
+
+  expect((await reload('short')).getNodes()[0].password).toBe('legacy-password');
+  expect(stored()).toBe(original);
+
+  await reload('a-long-enough-key-for-this-test-0123456789');
+  expect(stored()).not.toBe(original);
+  fs.rmSync(path.join(dataDir, 'secret.key'));
+  expect((await reload()).getNodes()[0].password).toBe('legacy-password');
+  vi.unstubAllEnvs();
 });

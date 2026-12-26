@@ -1,17 +1,17 @@
 {
   "name": "mira-backend",
+  "private": true,
   "version": "2.0.0",
-  "main": "index.js",
+  "description": "Vigila UPS y apaga los equipos por fases durante un corte",
+  "main": "dist/index.js",
   "scripts": {
     "dev": "ts-node src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
     "test": "vitest run"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "description": "",
+  "author": "Nativo Digital LLC",
+  "license": "MIT",
   "dependencies": {
     "@sentry/node": "11.29.0",
     "bcrypt": "6.0.0",

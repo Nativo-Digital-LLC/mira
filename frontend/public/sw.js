@@ -10,7 +10,10 @@ self.addEventListener('push', event => {
 self.addEventListener('notificationclick', event => {
   event.notification.close();
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-      .then(clients => (clients.length ? clients[0].focus() : self.clients.openWindow('/events'))),
+    self.clients.matchAll({ type: 'window' })
+      .then(([client]) => (client ? client.focus().then(() => client.navigate('/events')) : self.clients.openWindow('/events'))),
   );
 });
+
+// Only the tabs under control can be taken to another page
+self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));

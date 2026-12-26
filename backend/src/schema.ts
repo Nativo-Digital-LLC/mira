@@ -3,11 +3,29 @@ import fs from 'fs';
 import path from 'path';
 import { config } from './config';
 
-fs.mkdirSync(config.dataDir, { recursive: true });
 const dbPath = path.join(config.dataDir, 'ups.db');
+
+/** Where the 1.x image kept its data when DATA_DIR was not set. */
+const LEGACY_DB_PATH = '/app/backend/data/ups.db';
+
+/**
+ * Throws when a 1.x database would be left behind. Starting empty would protect nothing,
+ * without saying so, and would offer the administrator account to the first visitor.
+ */
+export function assertNoOrphanDatabase(target: string, legacy = LEGACY_DB_PATH): void {
+  if (fs.existsSync(target) || !fs.existsSync(legacy)) return;
+  throw new Error(
+    `Hay una base de datos de Mira 1.x en ${legacy}, pero DATA_DIR apunta a ${path.dirname(target)}, que está vacía. `
+    + `Monta el volumen de datos en ${path.dirname(target)} o define DATA_DIR=${path.dirname(legacy)}. Mira no arranca para no dejar tus equipos sin protección.`,
+  );
+}
+
+assertNoOrphanDatabase(path.resolve(dbPath));
+fs.mkdirSync(config.dataDir, { recursive: true });
 
 /** Shared SQLite connection, already migrated. */
 export const db = new Database(dbPath);
+fs.chmodSync(dbPath, 0o600);
 db.pragma('secure_delete = ON');
 
 // Schema as of v1.x. New installs start here too, so there is a single migration path.
@@ -92,13 +110,19 @@ const MIGRATION_2 = `
   );
 `;
 
+// v3: marks the node that runs Mira, which must be the last one to go down
+const MIGRATION_3 = 'ALTER TABLE nodes ADD COLUMN runs_mira INTEGER NOT NULL DEFAULT 0;';
+
 function migrate(): void {
   const version = db.pragma('user_version', { simple: true }) as number;
-  if (version >= 2) return;
+  if (version >= 3) return;
   db.transaction(() => {
-    db.exec(BASE_SCHEMA);
-    db.exec(MIGRATION_2);
-    db.pragma('user_version = 2');
+    if (version < 2) {
+      db.exec(BASE_SCHEMA);
+      db.exec(MIGRATION_2);
+    }
+    db.exec(MIGRATION_3);
+    db.pragma('user_version = 3');
   })();
 }
 

@@ -1,25 +1,35 @@
-import { Alert, Form, Modal, type FormInstance } from 'antd';
 import type { ReactNode } from 'react';
+import { Notice } from '../../components/Notice';
+import { PendingButton } from '../../components/PendingButton';
+import { Button } from '../../components/ui/button';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog';
 import { useSubmit } from '../../hooks/useSubmit';
+import { readForm } from '../../lib/form';
 
-interface FormModalProps<T> {
+interface FormModalProps {
   title: string;
-  form: FormInstance<T>;
-  initialValues: Partial<T>;
-  onSubmit: (values: T) => Promise<unknown>;
+  /** Receives the fields as text */
+  onSubmit: (values: Record<string, string>) => Promise<unknown>;
   onClose: () => void;
   children: ReactNode;
 }
 
 /** Edit dialog. Mount it only while open, so every form starts clean. */
-export function FormModal<T extends object>({ title, form, initialValues, onSubmit, onClose, children }: FormModalProps<T>) {
+export function FormModal({ title, onSubmit, onClose, children }: FormModalProps) {
   const { submit, isPending, error } = useSubmit(onSubmit);
   return (
-    <Modal open title={title} width={600} okText="Guardar" cancelText="Cancelar" confirmLoading={isPending} onOk={form.submit} onCancel={onClose}>
-      <Form<T> form={form} layout="vertical" initialValues={initialValues} onFinish={submit} className="!mt-4">
-        {children}
-        {error && <Alert type="error" showIcon title={error} />}
-      </Form>
-    </Modal>
+    <Dialog open onOpenChange={isOpen => { if (!isOpen) onClose(); }}>
+      <DialogContent className="sm:max-w-2xl" aria-describedby={undefined} onInteractOutside={event => event.preventDefault()}>
+        <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
+        <form className="space-y-5" onSubmit={event => void submit(readForm(event))}>
+          {children}
+          {error && <Notice type="error" title={error} />}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>Cancelar</Button>
+            <PendingButton type="submit" isPending={isPending}>Guardar</PendingButton>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

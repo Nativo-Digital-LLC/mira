@@ -18,6 +18,15 @@ export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** Runs a write that must never stop a shutdown, such as recording progress on a full disk. */
+export function bestEffort(context: string, write: () => void): void {
+  try {
+    write();
+  } catch (err) {
+    reportError(context, err);
+  }
+}
+
 /** Logs an unexpected error and forwards it to Sentry when configured. */
 export function reportError(context: string, err: unknown): void {
   console.error(`[${context}]`, err);

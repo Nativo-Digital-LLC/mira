@@ -12,6 +12,11 @@ export function isOnBattery(status: UpsStatus): boolean {
   return /\bONBATT\b/.test(status.STATUS ?? '');
 }
 
+/** True during a battery calibration: the UPS drains the battery on purpose, with mains available. */
+export function isCalibrating(status: UpsStatus): boolean {
+  return /\bCAL\b/.test(status.STATUS ?? '');
+}
+
 /** True while the UPS is fed by the mains. */
 export function isOnline(status: UpsStatus): boolean {
   return /\bONLINE\b/.test(status.STATUS ?? '') && !isOnBattery(status);

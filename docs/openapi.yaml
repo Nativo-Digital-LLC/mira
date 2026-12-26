@@ -4,7 +4,8 @@ info:
   version: 2.0.0
   description: |
     API del panel Mira. Las lecturas en vivo llegan por WebSocket en `/ws`, con los subprotocolos
-    `mira` y el token de sesión. Mensajes: `snapshots`, `status`, `history_update` y `event`.
+    `mira` y el token de sesión. Mensajes: `snapshots`, `status`, `history_update`, `event` y
+    `heartbeat`, que llega cada 10 segundos aunque no haya cambios.
 servers:
   - url: /
 security:
@@ -38,7 +39,16 @@ paths:
     post:
       summary: Crea la primera cuenta
       security: []
-      requestBody: { $ref: '#/components/requestBodies/Credentials' }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, code]
+              properties:
+                email: { type: string, format: email }
+                password: { $ref: '#/components/schemas/NewPassword' }
+                code: { type: string, description: Código de instalación que Mira escribe en su registro }
       responses:
         '200': { $ref: '#/components/responses/Done' }
         '400': { $ref: '#/components/responses/Error' }
@@ -61,6 +71,7 @@ paths:
                   user: { $ref: '#/components/schemas/User' }
         '401': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
+        '400': { $ref: '#/components/responses/Error' }
   /api/auth/me:
     get:
       summary: Usuario de la sesión
@@ -76,15 +87,34 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Done' }
         '429': { $ref: '#/components/responses/Error' }
+        '400': { $ref: '#/components/responses/Error' }
   /api/auth/reset-password:
     post:
       summary: Cambia la contraseña y cierra todas las sesiones
       security: []
       requestBody:
-        content: { application/json: { schema: { type: object, required: [token, password], properties: { token: { type: string }, password: { type: string, minLength: 8, maxLength: 72 } } } } }
+        content: { application/json: { schema: { type: object, required: [token, password], properties: { token: { type: string }, password: { $ref: '#/components/schemas/NewPassword' } } } } }
       responses:
         '200': { $ref: '#/components/responses/Done' }
         '400': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+
+  /api/auth/change-password:
+    post:
+      summary: Cambia la contraseña, cierra todas las sesiones y devuelve una nueva
+      requestBody:
+        content: { application/json: { schema: { type: object, required: [current, password], properties: { current: { type: string }, password: { $ref: '#/components/schemas/NewPassword' } } } } }
+      responses:
+        '200': { $ref: '#/components/responses/NewSession' }
+        '400': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/auth/revoke-sessions:
+    post:
+      summary: Cierra todas las sesiones y devuelve una nueva
+      responses:
+        '200': { $ref: '#/components/responses/NewSession' }
+        '401': { $ref: '#/components/responses/Error' }
 
   /api/meta:
     get:
@@ -100,11 +130,13 @@ paths:
                   inDocker: { type: boolean }
                   publicUrlFromEnv: { type: boolean }
                   hasPublicUrl: { type: boolean }
+        '401': { $ref: '#/components/responses/Error' }
   /api/ups:
     get:
       summary: Lista los UPS
       responses:
         '200': { description: Lista, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Ups' } } } } }
+        '401': { $ref: '#/components/responses/Error' }
     post:
       summary: Crea un UPS, o lo edita si lleva id
       requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/Ups' } } } }
@@ -112,6 +144,7 @@ paths:
         '200': { description: UPS guardado, content: { application/json: { schema: { $ref: '#/components/schemas/Ups' } } } }
         '400': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
   /api/ups/{id}:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     delete:
@@ -120,6 +153,8 @@ paths:
         '200': { $ref: '#/components/responses/Done' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
   /api/ups/{id}/simulate:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     post:
@@ -145,7 +180,10 @@ paths:
                           commands: { type: array, items: { type: string } }
                           ok: { type: boolean }
                           message: { type: string }
+                  warnings: { type: array, items: { type: string } }
         '404': { $ref: '#/components/responses/Error' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
   /api/status:
     parameters: [{ $ref: '#/components/parameters/Ups' }]
     get:
@@ -162,7 +200,11 @@ paths:
                   connected: { type: boolean }
                   lastSeen: { type: [integer, 'null'], description: Milisegundos Unix }
                   data: { type: [object, 'null'], additionalProperties: { type: string } }
+                  outageStartedAt: { type: [integer, 'null'], description: Inicio del corte actual }
+                  isShuttingDown: { type: boolean, description: Hay un apagado en marcha }
         '404': { $ref: '#/components/responses/Error' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
   /api/history:
     parameters:
       - $ref: '#/components/parameters/Ups'
@@ -172,6 +214,8 @@ paths:
       responses:
         '200': { description: Lista, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/HistoryEntry' } } } } }
         '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /api/events:
     parameters:
       - $ref: '#/components/parameters/Ups'
@@ -180,31 +224,39 @@ paths:
       summary: Eventos, del más reciente al más antiguo
       responses:
         '200': { description: Lista, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Event' } } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
 
   /api/settings:
     get:
       summary: Configuración, con los secretos enmascarados
       responses:
         '200': { description: Claves y valores, content: { application/json: { schema: { type: object, additionalProperties: { type: string } } } } }
+        '401': { $ref: '#/components/responses/Error' }
     post:
       summary: Guarda parte de la configuración. Rechaza claves desconocidas
       requestBody: { content: { application/json: { schema: { type: object, additionalProperties: { type: string } } } } }
       responses:
         '200': { $ref: '#/components/responses/Done' }
         '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
 
   /api/nodes:
     get:
       summary: Lista los nodos, con las credenciales enmascaradas
       responses:
         '200': { description: Lista, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Node' } } } } }
+        '401': { $ref: '#/components/responses/Error' }
     post:
-      summary: Crea un nodo, o lo edita si lleva id. Una credencial omitida o enmascarada no cambia
+      summary: Crea un nodo, o lo edita si lleva id. Una credencial omitida o enmascarada no cambia, salvo que cambie la dirección; entonces es obligatoria
       requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/Node' } } } }
       responses:
         '200': { description: Nodo guardado, content: { application/json: { schema: { $ref: '#/components/schemas/Node' } } } }
         '400': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
   /api/nodes/{id}:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     delete:
@@ -212,6 +264,9 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Done' }
         '409': { $ref: '#/components/responses/Error' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /api/nodes/{id}/test-ssh:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     post:
@@ -221,12 +276,17 @@ paths:
           description: Resultado
           content: { application/json: { schema: { type: object, properties: { ok: { type: boolean }, message: { type: string } } } } }
         '404': { $ref: '#/components/responses/Error' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
   /api/nodes/{id}/forget-host-key:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     post:
       summary: Olvida la huella SSH guardada
       responses:
         '200': { $ref: '#/components/responses/Done' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
   /api/nodes/{id}/wake:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     post:
@@ -236,12 +296,14 @@ paths:
         '400': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '502': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
 
   /api/automations:
     get:
       summary: Lista las automatizaciones
       responses:
         '200': { description: Lista, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Automation' } } } } }
+        '401': { $ref: '#/components/responses/Error' }
     post:
       summary: Crea una automatización, o la edita si lleva id
       requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/Automation' } } } }
@@ -249,18 +311,23 @@ paths:
         '200': { description: Automatización guardada, content: { application/json: { schema: { $ref: '#/components/schemas/Automation' } } } }
         '400': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
   /api/automations/{id}:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     delete:
       summary: Elimina una automatización
       responses:
         '200': { $ref: '#/components/responses/Done' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
 
   /api/push/vapid-public-key:
     get:
       summary: Clave pública para suscribirse a push
       responses:
         '200': { description: Clave, content: { application/json: { schema: { type: object, properties: { publicKey: { type: string } } } } } }
+        '401': { $ref: '#/components/responses/Error' }
   /api/push/subscribe:
     post:
       summary: Registra un navegador
@@ -276,17 +343,21 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Done' }
         '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
   /api/push/unsubscribe:
     delete:
       summary: Elimina el registro de un navegador
       requestBody: { content: { application/json: { schema: { type: object, required: [endpoint], properties: { endpoint: { type: string } } } } } }
       responses:
         '200': { $ref: '#/components/responses/Done' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
   /api/alerts/types:
     get:
       summary: Tipos de evento que pueden avisar
       responses:
         '200': { description: Lista, content: { application/json: { schema: { type: array, items: { type: string } } } } }
+        '401': { $ref: '#/components/responses/Error' }
   /api/alerts/test:
     post:
       summary: Envía una prueba por cada canal y devuelve el resultado real
@@ -301,6 +372,7 @@ paths:
                   results:
                     type: array
                     items: { type: object, properties: { channel: { type: string }, ok: { type: boolean }, message: { type: string } } }
+        '401': { $ref: '#/components/responses/Error' }
 
 components:
   securitySchemes:
@@ -318,11 +390,13 @@ components:
             required: [email, password]
             properties: { email: { type: string, format: email }, password: { type: string } }
   responses:
+    NewSession: { description: Sesión nueva, content: { application/json: { schema: { type: object, properties: { token: { type: string } } } } } }
     Done: { description: Hecho, content: { application/json: { schema: { type: object } } } }
     Error:
       description: Error con un mensaje para mostrar
       content: { application/json: { schema: { type: object, properties: { error: { type: string } } } } }
   schemas:
+    NewPassword: { type: string, minLength: 8, description: Máximo 72 bytes en UTF-8 }
     Flag: { type: integer, enum: [0, 1] }
     User: { type: object, properties: { id: { type: integer }, email: { type: string } } }
     Ups:
@@ -339,6 +413,7 @@ components:
         password: { type: [string, 'null'] }
         enabled: { $ref: '#/components/schemas/Flag' }
         from_env: { type: integer, enum: [0, 1], readOnly: true, description: Definido por UPS_IP }
+        on_battery_since: { type: [integer, 'null'], readOnly: true }
     Node:
       type: object
       required: [ups_id, name, host, port, user, shutdown_cmd, node_order, enabled]
@@ -356,7 +431,8 @@ components:
         node_order: { type: integer, minimum: 1, maximum: 99, description: Los números altos se apagan primero }
         enabled: { $ref: '#/components/schemas/Flag' }
         mac: { type: [string, 'null'] }
-        host_key: { type: [string, 'null'], readOnly: true }
+        runs_mira: { type: integer, enum: [0, 1], description: Aquí corre Mira. Se apaga el último y solo puede marcarse un nodo }
+        host_key: { type: [string, 'null'], readOnly: true, description: Huella SSH (SHA256:…) }
         shutdown_at: { type: [integer, 'null'], readOnly: true }
     Automation:
       type: object
@@ -374,6 +450,7 @@ components:
     HistoryEntry:
       type: object
       properties:
+        id: { type: integer, description: Solo por minuto }
         ups_id: { type: integer }
         timestamp: { type: integer }
         bcharge: { type: [number, 'null'] }
@@ -382,6 +459,8 @@ components:
         battv: { type: [number, 'null'] }
         timeleft: { type: [number, 'null'] }
         status: { type: string, description: Solo por minuto }
+        linev_min: { type: [number, 'null'], description: Solo por hora }
+        linev_max: { type: [number, 'null'], description: Solo por hora }
         bcharge_min: { type: [number, 'null'], description: Solo por hora }
         online_ratio: { type: number, description: Solo por hora }
     Event:

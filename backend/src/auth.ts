@@ -2,15 +2,15 @@ import bcrypt from 'bcrypt';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { config } from './config';
+import { config, MIN_KEY_LENGTH } from './config';
 import {
-  createFirstUser, getSetting, getUserByEmail, getUserById, getUserByResetToken, hasAdminUser,
+  createFirstUser, getSetting, getUserByEmail, getUserById, getUserByResetToken, hasAdminUser, revokeSessions,
   setSetting, setUserResetToken, updateUserPassword, type User,
 } from './db';
-import { errorMessage } from './instrument';
+import { errorMessage, reportError } from './instrument';
 import { sendEmail } from './notifications';
 import { rateLimit } from './rateLimit';
-import { forgotSchema, loginSchema, resetSchema, setupSchema, validateBody } from './schemas';
+import { changePasswordSchema, forgotSchema, loginSchema, resetSchema, setupSchema, validateBody } from './schemas';
 
 const BCRYPT_ROUNDS = 12;
 const RESET_TOKEN_TTL_MS = 60 * 60_000;
@@ -22,11 +22,33 @@ export const authRouter = express.Router();
 
 const limitByIp = rateLimit(50, LIMIT_WINDOW_MS, req => req.ip ?? '');
 const limitByAccount = rateLimit(10, LIMIT_WINDOW_MS, req => `${req.ip}|${String(req.body?.email).toLowerCase()}`);
+// Slows down guessing spread over many addresses. Addresses that logged in before are exempt,
+// so an attacker cannot lock the administrator out
+const knownIps = new Set<string>();
+const limitByEmail = rateLimit(100, LIMIT_WINDOW_MS, req => (knownIps.has(req.ip ?? '') ? null : String(req.body?.email).toLowerCase()));
 // Always answers 200, so successes must count too
 const limitResetEmails = rateLimit(5, LIMIT_WINDOW_MS, req => req.ip ?? '', false);
 
+const envJwtSecret = process.env.JWT_SECRET ?? '';
+const isJwtSecretStrong = envJwtSecret.length >= MIN_KEY_LENGTH;
+if (envJwtSecret && !isJwtSecretStrong) {
+  console.warn(`[Auth] Se ignora JWT_SECRET porque tiene menos de ${MIN_KEY_LENGTH} caracteres; se usa una clave generada`);
+}
+
+// Proves that whoever creates the account can read the server log
+const setupCode = crypto.randomBytes(5).toString('hex').toUpperCase();
+
+/** Prints the code that creates the administrator account, while there is none. */
+export function announceSetupCode(): void {
+  if (!hasAdminUser()) console.log(`[Mira] Código para crear la cuenta de administración: ${setupCode}`);
+}
+
+function isSetupCode(code: string): boolean {
+  return crypto.timingSafeEqual(Buffer.from(hashToken(code.toUpperCase())), Buffer.from(hashToken(setupCode)));
+}
+
 function getJwtSecret(): string {
-  const stored = process.env.JWT_SECRET || getSetting('jwt_secret');
+  const stored = isJwtSecretStrong ? envJwtSecret : getSetting('jwt_secret');
   if (stored) return stored;
   const secret = crypto.randomBytes(64).toString('hex');
   setSetting('jwt_secret', secret);
@@ -70,7 +92,15 @@ authRouter.get('/setup-status', (_req, res) => {
   res.json({ isSetup: hasAdminUser() });
 });
 
+function createSession(user: Pick<User, 'id' | 'token_version'>): string {
+  return jwt.sign({ id: user.id, v: user.token_version }, getJwtSecret(), { expiresIn: '7d' });
+}
+
 authRouter.post('/setup', limitByIp, validateBody(setupSchema), async (req, res) => {
+  if (!hasAdminUser() && !isSetupCode(req.body.code)) {
+    res.status(400).json({ error: 'El código no es correcto. Está en el registro de Mira (docker logs).' });
+    return;
+  }
   const created = !hasAdminUser() && createFirstUser(req.body.email, await bcrypt.hash(req.body.password, BCRYPT_ROUNDS));
   if (!created) {
     res.status(403).json({ error: 'El sistema ya ha sido configurado.' });
@@ -79,15 +109,33 @@ authRouter.post('/setup', limitByIp, validateBody(setupSchema), async (req, res)
   res.json({ ok: true });
 });
 
-authRouter.post('/login', limitByIp, limitByAccount, validateBody(loginSchema), async (req, res) => {
+authRouter.post('/login', limitByIp, limitByAccount, limitByEmail, validateBody(loginSchema), async (req, res) => {
   const user = getUserByEmail(req.body.email);
   const matches = await bcrypt.compare(req.body.password, user?.password_hash ?? DUMMY_HASH);
   if (!user || !matches) {
     res.status(401).json({ error: 'Credenciales inválidas.' });
     return;
   }
-  const token = jwt.sign({ id: user.id, v: user.token_version }, getJwtSecret(), { expiresIn: '7d' });
-  res.json({ token, user: { id: user.id, email: user.email } });
+  if (knownIps.size > 1000) knownIps.clear();
+  knownIps.add(req.ip ?? '');
+  res.locals.user = { id: user.id };
+  res.json({ token: createSession(user), user: { id: user.id, email: user.email } });
+});
+
+// Both revoke every session, and answer with a new one for the browser that asked
+authRouter.post('/change-password', limitByIp, authenticateToken, validateBody(changePasswordSchema), async (req, res) => {
+  const user = getUserById(res.locals.user.id)!;
+  if (!(await bcrypt.compare(req.body.current, user.password_hash))) {
+    res.status(400).json({ error: 'La contraseña actual no es correcta.' });
+    return;
+  }
+  updateUserPassword(user.id, await bcrypt.hash(req.body.password, BCRYPT_ROUNDS));
+  res.json({ token: createSession(getUserById(user.id)!) });
+});
+
+authRouter.post('/revoke-sessions', authenticateToken, (_req, res) => {
+  revokeSessions(res.locals.user.id);
+  res.json({ token: createSession(getUserById(res.locals.user.id)!) });
 });
 
 authRouter.get('/me', authenticateToken, (_req, res) => {
@@ -121,9 +169,9 @@ async function sendResetLink(user: User): Promise<void> {
 
 authRouter.post('/forgot-password', limitResetEmails, validateBody(forgotSchema), (req, res) => {
   const user = getUserByEmail(req.body.email);
-  // Not awaited: the response time must not reveal whether the account exists
-  if (user) void sendResetLink(user);
   res.json({ ok: true, message: 'Si el correo existe, se ha enviado un enlace.' });
+  // After answering: the response time must not reveal whether the account exists
+  if (user) setImmediate(() => { sendResetLink(user).catch(err => reportError('Recuperación', err)); });
 });
 
 authRouter.post('/reset-password', limitByIp, validateBody(resetSchema), async (req, res) => {

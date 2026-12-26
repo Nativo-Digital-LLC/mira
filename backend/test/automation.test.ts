@@ -1,4 +1,4 @@
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { evaluateTrigger, onStatus } from '../src/automation';
 import { timing } from '../src/config';
 import {
@@ -6,6 +6,7 @@ import {
   type Automation, type AutomationInput, type NodeInput,
 } from '../src/db';
 import { buildDryRunCommand, simulateSequence } from '../src/shutdown';
+import { isPowerCommand } from '../src/ssh';
 import { buildMagicPacket } from '../src/wake';
 import { nodeInput, sleep, startFakeNode, upsInput, waitFor } from './helpers';
 
@@ -24,8 +25,17 @@ async function feed(status: Record<string, string>, ms: number) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) onStatus(upsId, status);
 }
 
+/** The minimum number of readings that Mira acts on. */
+async function confirm(status: Record<string, string>) {
+  for (let i = 0; i < 3; i++) onStatus(upsId, status);
+}
+const shutdownInOrder = () => addAutomation({ action: 'shutdown_sequence', command: '' });
+
 beforeEach(() => {
-  Object.assign(timing, { retryBase: 50, retryMax: 100, nodeRetryPause: 10, downCheckInterval: 20, wakeSettle: 0, wakeInterval: 20 });
+  Object.assign(timing, {
+    confirmTrigger: 0, retryBase: 50, retryMax: 100, nodeRetryPause: 10, downCheckInterval: 20, refusedMeansDown: 40, upsCutDelay: 10,
+    wakeSettle: 0, wakeInterval: 20, slowShutdown: 60_000,
+  });
   setSetting('automation_enabled', '1');
   setSetting('shutdown_wait_seconds', '1');
   setSetting('wol_broadcast', '127.0.0.1');
@@ -106,7 +116,7 @@ it('stops the sequence when power returns', async () => {
   addNode({ port: first.port, node_order: 2 });
   addNode({ port: second.port, node_order: 1 });
   addAutomation({ action: 'shutdown_sequence', command: '' });
-  onStatus(upsId, ONBATT);
+  await confirm(ONBATT);
   await waitFor(() => first.commands.length === 1);
   await feed(ONLINE, 1500);
   expect(second.commands).toEqual([]);
@@ -116,7 +126,8 @@ it('simulates without running the real commands', async () => {
   const machine = await startFakeNode();
   addNode({ port: machine.port, shutdown_cmd: 'sudo shutdown -h now' });
   addNode({ name: 'offline', port: 1, node_order: 2 });
-  const phases = await simulateSequence(upsId);
+  const { phases, warnings } = await simulateSequence(upsId);
+  expect(warnings).toHaveLength(1);
   expect(phases.map(phase => phase.map(node => node.ok))).toEqual([[false], [true]]);
   expect(machine.commands).toEqual(['sudo -n -l shutdown -h now']);
   expect(phases[1][0].message).toBe('Acceso y permisos correctos');
@@ -125,7 +136,7 @@ it('simulates without running the real commands', async () => {
 it('does not claim permissions the simulation cannot prove', async () => {
   const machine = await startFakeNode();
   addNode({ port: machine.port, user: 'pi', shutdown_cmd: 'shutdown -h now' });
-  expect((await simulateSequence(upsId))[0][0].message).toContain('no se pudo comprobar el permiso');
+  expect((await simulateSequence(upsId)).phases[0][0].message).toContain('no se pudo comprobar el permiso');
 });
 
 it('builds dry-run commands that never contain the original action', () => {
@@ -166,6 +177,172 @@ it('wakes only the nodes Mira shut down, once the battery recovers', async () =>
   expect(types()).toEqual(['NODE_WAKE']);
   upsertNode({ ...nodeInput({ ups_id: upsId, port: machine.port, mac: 'aa:bb:cc:dd:ee:ff' }), id: off.id });
   await waitFor(() => { onStatus(upsId, ONLINE); return getNode(off.id)!.shutdown_at === null; });
+});
+
+it.each(['0.0 Percent', '-1.0 Percent'])('ignores a single corrupt reading of %s', async charge => {
+  const machine = await startFakeNode();
+  addAutomation({ node_id: addNode({ port: machine.port }).id });
+  for (let i = 0; i < 5; i++) {
+    onStatus(upsId, { STATUS: 'ONBATT', BCHARGE: '100 Percent' });
+    onStatus(upsId, { STATUS: 'ONBATT', BCHARGE: charge });
+  }
+  await sleep(200);
+  expect(machine.commands).toEqual([]);
+});
+
+it('waits for the trigger to hold for a while, however many readings arrive', async () => {
+  timing.confirmTrigger = 300;
+  const machine = await startFakeNode();
+  addAutomation({ node_id: addNode({ port: machine.port }).id });
+  await feed(ONBATT, 200);
+  expect(machine.commands).toEqual([]);
+  await feed(ONBATT, 400);
+  expect(machine.commands).toEqual(['echo hi']);
+});
+
+it('ignores battery calibrations', async () => {
+  const machine = await startFakeNode();
+  addAutomation({ node_id: addNode({ port: machine.port }).id });
+  await feed({ ...ONBATT, STATUS: 'CAL ONBATT' }, 200);
+  expect(machine.commands).toEqual([]);
+});
+
+it('shuts down even when nothing can be written to the database', async () => {
+  const machine = await startFakeNode();
+  addNode({ port: machine.port });
+  shutdownInOrder();
+  const { db } = await import('../src/schema');
+  db.pragma('query_only = ON');
+  try {
+    await feed(ONBATT, 500);
+  } finally {
+    db.pragma('query_only = OFF');
+  }
+  expect(machine.commands).toEqual(['shutdown -h now']);
+});
+
+it('does not take a machine that still answers for one that is off', async () => {
+  timing.refusedMeansDown = 60_000;
+  const [machine, controller] = await Promise.all([startFakeNode(), startFakeNode()]);
+  addNode({ name: 'app', port: machine.port, node_order: 2 });
+  addNode({ name: 'ctl', port: controller.port, ups_cmd: 'ups-off' });
+  shutdownInOrder();
+  await feed(ONBATT, 1600);
+  expect(machine.commands).toEqual(['shutdown -h now']);
+  expect(controller.commands).toEqual(['shutdown -h now']); // No ups-off
+});
+
+it('leaves nobody running once the UPS has its order, even if power returns', async () => {
+  const controller = await startFakeNode();
+  controller.delayMs = 150;
+  addNode({ name: 'ctl', port: controller.port, ups_cmd: 'ups-off' });
+  shutdownInOrder();
+  await confirm(ONBATT);
+  await waitFor(() => controller.commands.length === 1);
+  await feed(ONLINE, 600);
+  expect(controller.commands).toEqual(['ups-off', 'shutdown -h now']);
+});
+
+it('shuts down the machine that runs Mira after the UPS controller', async () => {
+  const log: string[] = [];
+  const [mira, controller, app] = await Promise.all(['mira', 'ctl', 'app'].map(name => startFakeNode({ log, name })));
+  addNode({ name: 'mira', port: mira.port, node_order: 9, runs_mira: 1 });
+  addNode({ name: 'ctl', port: controller.port, node_order: 1, ups_cmd: 'ups-off' });
+  addNode({ name: 'app', port: app.port, node_order: 1 });
+  shutdownInOrder();
+  await feed(ONBATT, 1000);
+  expect(log).toEqual(['app:shutdown -h now', 'ctl:ups-off', 'ctl:shutdown -h now', 'mira:shutdown -h now']);
+  expect((await simulateSequence(upsId)).warnings).toEqual([]);
+});
+
+it('spares a node disabled in the middle of the sequence, and keeps the UPS on for it', async () => {
+  const [slow, saved, controller] = await Promise.all([startFakeNode({ ignoreShutdown: true }), startFakeNode(), startFakeNode()]);
+  addNode({ name: 'slow', port: slow.port, node_order: 3 });
+  const node = addNode({ name: 'saved', port: saved.port, node_order: 2 });
+  addNode({ name: 'ctl', port: controller.port, ups_cmd: 'ups-off' });
+  shutdownInOrder();
+  await confirm(ONBATT);
+  await waitFor(() => slow.commands.length === 1);
+  upsertNode({ ...nodeInput({ ups_id: upsId, name: 'saved', port: saved.port, node_order: 2 }), id: node.id, enabled: 0 });
+  await feed(ONBATT, 1800);
+  expect(saved.commands).toEqual([]);
+  expect(controller.commands).toEqual(['shutdown -h now']);
+});
+
+it('resumes after a restart: nodes already off do not count as running', async () => {
+  const controller = await startFakeNode();
+  const off = addNode({ name: 'off', port: 1, node_order: 2 });
+  addNode({ name: 'ctl', port: controller.port, ups_cmd: 'ups-off' });
+  setNodeShutdownAt(off.id, Date.now());
+  shutdownInOrder();
+  await feed(ONBATT, 800);
+  expect(controller.commands).toEqual(['ups-off', 'shutdown -h now']);
+  expect(types()).not.toContain('NODE_SHUTDOWN_SKIPPED');
+});
+
+it('finishes a sequence already started when the UPS stops answering', async () => {
+  const [first, second] = await Promise.all([startFakeNode(), startFakeNode()]);
+  addNode({ name: 'a', port: first.port, node_order: 2 });
+  addNode({ name: 'b', port: second.port, node_order: 1 });
+  shutdownInOrder();
+  await confirm(ONBATT);
+  await waitFor(() => second.commands.length === 1);
+  expect(first.commands).toHaveLength(1);
+});
+
+it('notices a second outage that began while the UPS could not be read', async () => {
+  const machine = await startFakeNode();
+  addAutomation({ node_id: addNode({ port: machine.port }).id });
+  await feed({ ...ONBATT, TONBATT: '500 Seconds' }, 200);
+  const clock = vi.spyOn(performance, 'now');
+  const later = performance.now() + 3_600_000;
+  clock.mockImplementation(() => later);
+  await feed({ ...ONBATT, TONBATT: '3 Seconds' }, 200);
+  clock.mockRestore();
+  expect(machine.commands).toEqual(['echo hi', 'echo hi']);
+});
+
+it('is not fooled by a clock change', async () => {
+  const machine = await startFakeNode();
+  addAutomation({ node_id: addNode({ port: machine.port }).id, trigger_type: 'time_since_outage', trigger_value: 10 });
+  onStatus(upsId, ONBATT);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_000);
+  for (let i = 0; i < 5; i++) onStatus(upsId, ONBATT);
+  clock.mockRestore();
+  await sleep(100);
+  expect(machine.commands).toEqual([]);
+});
+
+it('keeps waiting for a node that is slow to go down before waking it', async () => {
+  const machine = await startFakeNode();
+  const node = addNode({ port: machine.port, mac: 'aa:bb:cc:dd:ee:ff' });
+  setNodeShutdownAt(node.id, Date.now());
+  await feed(ONLINE, 200);
+  expect(getNode(node.id)!.shutdown_at).not.toBeNull();
+  expect(types()).toEqual([]);
+  machine.turnOff();
+  await feed(ONLINE, 200);
+  expect(types()).toContain('NODE_WAKE');
+});
+
+it('does not repeat a command that is still running', async () => {
+  setSetting('command_timeout_seconds', '0.1');
+  const machine = await startFakeNode();
+  machine.delayMs = 5_000;
+  addAutomation({ node_id: addNode({ port: machine.port }).id, command: 'backup --token abc' });
+  await feed(ONBATT, 700);
+  setSetting('command_timeout_seconds', '300');
+  expect(machine.commands).toHaveLength(1);
+  expect(types()).toEqual(['AUTOMATION_FAILED']);
+  expect(JSON.stringify(getEvents(upsId))).not.toContain('abc');
+});
+
+it.each([
+  ['shutdown -h now', true], ['sudo touch /etc/apcupsd/powerfail && sudo shutdown -h now', true], ['sudo -n /sbin/poweroff', true],
+  ['sudo -u root systemctl --no-wall poweroff', true], ['sync; init 0', true], ['bash -c "sleep 5; halt"', true], ['(sleep 5; reboot) &', true],
+  ['qm shutdown 100', false], ['shutdown -c', false], ['echo shutdown', false], ['/opt/shutdown-vms.sh', false], ['docker stop reboot', false],
+])('knows whether %s turns the machine off', (command, expected) => {
+  expect(isPowerCommand(command)).toBe(expected);
 });
 
 it('remembers the start of the outage only while it lasts', async () => {

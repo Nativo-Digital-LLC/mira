@@ -1,10 +1,8 @@
-import { Form, Input, InputNumber, Select, Switch } from 'antd';
+import { SecretField, SelectField, SwitchField, TextField } from '../../components/Field';
 import { apiPost } from '../../lib/api';
 import type { Ups } from '../../lib/ups';
 import { FormModal } from './FormModal';
 import type { DialogProps, SwarmNode } from './types';
-
-type NodeForm = Omit<SwarmNode, 'id' | 'enabled' | 'host_key'> & { enabled: boolean };
 
 interface NodeModalProps extends DialogProps {
   node: SwarmNode | null;
@@ -14,39 +12,38 @@ interface NodeModalProps extends DialogProps {
 
 /** Creates or edits a machine that Mira can shut down. */
 export function NodeModal({ node, upsList, defaultUpsId, onClose, onSaved }: NodeModalProps) {
-  const [form] = Form.useForm<NodeForm>();
-  const save = async (values: NodeForm) => {
-    // Masked credentials are sent as they are: the server keeps the stored ones
-    await apiPost('/api/nodes', { ...values, id: node?.id, enabled: values.enabled ? 1 : 0 });
+  const save = async (values: Record<string, string>) => {
+    await apiPost('/api/nodes', {
+      ...values, id: node?.id, ups_id: Number(values.ups_id), port: Number(values.port), node_order: Number(values.node_order), enabled: values.enabled ? 1 : 0, runs_mira: values.runs_mira ? 1 : 0,
+    });
     onSaved();
   };
   return (
-    <FormModal
-      title={node ? `Editar ${node.name}` : 'Nuevo nodo'} form={form} onSubmit={save} onClose={onClose}
-      initialValues={node ? { ...node, enabled: node.enabled === 1 } : { ups_id: defaultUpsId, port: 22, node_order: 1, shutdown_cmd: 'sudo shutdown -h now', enabled: true }}
-    >
-      <div className="grid gap-x-4 sm:grid-cols-2">
-        <Form.Item name="name" label="Nombre" rules={[{ required: true }]}><Input /></Form.Item>
-        <Form.Item name="ups_id" label="UPS que lo alimenta" rules={[{ required: true }]}>
-          <Select options={upsList.map(ups => ({ value: ups.id, label: ups.name }))} />
-        </Form.Item>
-        <Form.Item name="host" label="Host o IP" rules={[{ required: true }]}><Input /></Form.Item>
-        <Form.Item name="port" label="Puerto SSH" rules={[{ required: true }]}><InputNumber min={1} max={65535} className="!w-full" /></Form.Item>
-        <Form.Item name="user" label="Usuario SSH" rules={[{ required: true }]}><Input autoComplete="off" /></Form.Item>
-        <Form.Item name="password" label="Contraseña SSH"><Input.Password autoComplete="new-password" /></Form.Item>
+    <FormModal title={node ? `Editar ${node.name}` : 'Nuevo nodo'} onSubmit={save} onClose={onClose}>
+      <div className="grid gap-5 sm:grid-cols-2">
+        <TextField label="Nombre" name="name" required defaultValue={node?.name} />
+        <SelectField label="UPS que lo alimenta" name="ups_id" required defaultValue={node?.ups_id ?? defaultUpsId} options={upsList.map(ups => ({ value: ups.id, label: ups.name }))} />
+        <TextField label="Host o IP" name="host" required defaultValue={node?.host} help={node?.host_key && <>Huella SSH: <span className="break-all">{node.host_key}</span></>} />
+        <TextField label="Puerto SSH" name="port" type="number" min={1} max={65535} required defaultValue={node?.port ?? 22} />
+        <TextField label="Usuario SSH" name="user" autoComplete="off" required defaultValue={node?.user} />
+        <SecretField label="Contraseña SSH" name="password" isStored={!!node?.password} />
       </div>
-      <Form.Item name="private_key" label="Clave privada SSH" extra="Si existe, se usa en lugar de la contraseña. No puede tener contraseña propia.">
-        <Input.TextArea rows={3} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" />
-      </Form.Item>
-      <Form.Item name="node_order" label="Orden de apagado" extra="Los números altos se apagan primero; los iguales, a la vez. Deja con 1 el equipo donde corre Mira." rules={[{ required: true }]}>
-        <InputNumber min={1} max={99} />
-      </Form.Item>
-      <Form.Item name="shutdown_cmd" label="Comando de apagado" rules={[{ required: true }]}><Input /></Form.Item>
-      <Form.Item name="ups_cmd" label="Comando para apagar el UPS (opcional)" extra="Corta la energía de todo lo conectado. Se ejecuta al final, justo antes de apagar este nodo, y solo si los demás ya se apagaron. El UPS debe tener un retardo de corte suficiente.">
-        <Input />
-      </Form.Item>
-      <Form.Item name="mac" label="Dirección MAC (opcional)" extra="Permite encenderlo por red cuando vuelva la energía."><Input placeholder="aa:bb:cc:dd:ee:ff" /></Form.Item>
-      <Form.Item name="enabled" label="Habilitado" valuePropName="checked"><Switch /></Form.Item>
+      <SecretField
+        label="Clave privada SSH" name="private_key" isMultiline isStored={!!node?.private_key} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+        help="Si existe, se usa en lugar de la contraseña. No puede tener contraseña propia."
+      />
+      <TextField
+        label="Orden de apagado" name="node_order" type="number" min={1} max={99} required defaultValue={node?.node_order ?? 1}
+        help="Los números altos se apagan primero; los iguales, a la vez."
+      />
+      <TextField label="Comando de apagado" name="shutdown_cmd" required defaultValue={node?.shutdown_cmd ?? 'sudo shutdown -h now'} />
+      <TextField
+        label="Comando para apagar el UPS (opcional)" name="ups_cmd" defaultValue={node?.ups_cmd ?? ''}
+        help="Corta la energía de todo lo conectado. Se ejecuta al final, justo antes de apagar este nodo, y solo si los demás ya se apagaron. El UPS debe tener un retardo de corte suficiente."
+      />
+      <TextField label="Dirección MAC (opcional)" name="mac" placeholder="aa:bb:cc:dd:ee:ff" defaultValue={node?.mac ?? ''} help="Permite encenderlo por red cuando vuelva la energía." />
+      <SwitchField label="Aquí corre Mira" name="runs_mira" defaultChecked={node?.runs_mira === 1} help="Este nodo se apagará el último, sin importar su orden: al apagarse Mira, nadie más recibe órdenes." />
+      <SwitchField label="Habilitado" name="enabled" defaultChecked={node?.enabled !== 0} />
     </FormModal>
   );
 }

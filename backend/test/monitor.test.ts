@@ -29,6 +29,33 @@ it('reports a lost UPS once, flags the reading as stale and then recovers', asyn
   expect(monitor.getSnapshot().connected).toBe(true);
 });
 
+it('survives a full disk while the UPS is lost', async () => {
+  await monitor.poll();
+  fake.mode = 'reset';
+  const { db } = await import('../src/schema');
+  db.pragma('query_only = ON');
+  try {
+    for (let i = 0; i < 4; i++) await monitor.poll();
+  } finally {
+    db.pragma('query_only = OFF');
+  }
+  expect(monitor.getSnapshot().connected).toBe(false);
+});
+
+it('tells clients when the outage began', async () => {
+  await monitor.poll();
+  expect(monitor.getSnapshot()).toMatchObject({ outageStartedAt: null, isShuttingDown: false });
+  fake.status.STATUS = 'ONBATT';
+  await monitor.poll();
+  expect(Date.now() - monitor.getSnapshot().outageStartedAt!).toBeLessThan(2_000);
+});
+
+it('believes the UPS when it was already on battery before Mira started', async () => {
+  Object.assign(fake.status, { STATUS: 'ONBATT', TONBATT: '600 Seconds' });
+  await monitor.poll();
+  expect(Date.now() - monitor.getSnapshot().outageStartedAt!).toBeGreaterThanOrEqual(600_000);
+});
+
 it('never turns missing readings into zeros', async () => {
   await monitor.poll();
   fake.status = { STATUS: 'ONLINE' };

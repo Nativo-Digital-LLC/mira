@@ -1,14 +1,16 @@
 import { config } from './config';
-import { forgetUps, onStatus } from './automation';
+import { forgetUps, getOutageState, onStatus } from './automation';
 import { getLastEventOf, getUpsList, saveHistory, type EventSeverity, type HistoryEntry, type Ups } from './db';
 import { emitEvent } from './events';
-import { errorMessage, reportError } from './instrument';
+import { bestEffort, errorMessage, reportError } from './instrument';
 import { fetchStatus } from './sources';
 import { isOnBattery, isOnline, parseNumber, type UpsStatus } from './types';
 
 const HISTORY_INTERVAL_MS = 60_000;
 const VOLTAGE_ALERT_INTERVAL_MS = 5 * 60_000;
 const FAILURES_UNTIL_LOST = 3;
+/** On battery every reading counts, even when the configured interval is long */
+const MAX_INTERVAL_ON_BATTERY_MS = 5_000;
 const CHARGE_LEVELS: [threshold: number, type: string, severity: EventSeverity][] = [
   [80, 'BATTERY_80', 'info'], [50, 'BATTERY_HALF', 'warning'], [20, 'BATTERY_LOW', 'critical'],
 ];
@@ -20,9 +22,13 @@ export interface UpsSnapshot {
   connected: boolean;
   lastSeen: number | null;
   data: UpsStatus | null;
+  outageStartedAt: number | null;
+  /** True while nodes are being shut down, even if the UPS can no longer be read */
+  isShuttingDown: boolean;
 }
 
 type MonitorMessage =
+  | { type: 'snapshots'; data: UpsSnapshot[] }
   | { type: 'status'; data: UpsSnapshot }
   | { type: 'history_update'; data: HistoryEntry };
 
@@ -49,7 +55,9 @@ export class UpsMonitor {
     const loop = async () => {
       await this.poll();
       // Chained instead of setInterval, so slow polls never overlap
-      if (!this.stopped) this.timer = setTimeout(loop, config.pollIntervalMs);
+      const isUrgent = this.previous !== null && isOnBattery(this.previous);
+      const interval = isUrgent ? Math.min(config.pollIntervalMs, MAX_INTERVAL_ON_BATTERY_MS) : config.pollIntervalMs;
+      if (!this.stopped) this.timer = setTimeout(loop, interval);
     };
     void loop();
   }
@@ -60,7 +68,10 @@ export class UpsMonitor {
   }
 
   getSnapshot(): UpsSnapshot {
-    return { upsId: this.ups.id, connected: this.lastSeen !== null && !this.lost, lastSeen: this.lastSeen, data: this.previous };
+    return {
+      upsId: this.ups.id, connected: this.lastSeen !== null && !this.lost, lastSeen: this.lastSeen,
+      data: this.previous, ...getOutageState(this.ups.id),
+    };
   }
 
   /** Reads the UPS once and processes the result. Never throws. */
@@ -86,10 +97,12 @@ export class UpsMonitor {
 
   private handleFailure(err: unknown): void {
     this.failures++;
-    if (this.lost || this.failures < FAILURES_UNTIL_LOST) return;
-    this.lost = true;
-    this.emit('COMM_LOST', 'critical', `Sin comunicación con ${this.ups.name}: ${errorMessage(err)}`);
-    broadcast({ type: 'status', data: this.getSnapshot() });
+    if (this.failures < FAILURES_UNTIL_LOST) return;
+    if (!this.lost) {
+      this.lost = true;
+      this.emit('COMM_LOST', 'critical', `Sin comunicación con ${this.ups.name}: ${errorMessage(err)}`);
+    }
+    broadcast({ type: 'status', data: this.getSnapshot() }); // A shutdown in progress keeps advancing
   }
 
   private handleStatus(status: UpsStatus): void {
@@ -97,6 +110,14 @@ export class UpsMonitor {
     this.failures = 0;
     this.previous = status;
     this.lastSeen = Date.now();
+    // A failure while recording must not keep the automations from running
+    bestEffort(`Monitor ${this.ups.name}`, () => this.detectEvents(status, previous));
+    onStatus(this.ups.id, status);
+    broadcast({ type: 'status', data: this.getSnapshot() });
+    this.recordHistory(status);
+  }
+
+  private detectEvents(status: UpsStatus, previous: UpsStatus | null): void {
     if (this.lost) {
       this.lost = false;
       this.emit('COMM_RESTORED', 'info', `Comunicación con ${this.ups.name} restablecida`);
@@ -108,9 +129,6 @@ export class UpsMonitor {
       this.detectChargeLevels(status, previous);
     }
     this.detectVoltage(status);
-    this.recordHistory(status);
-    broadcast({ type: 'status', data: this.getSnapshot() });
-    onStatus(this.ups.id, status);
   }
 
   /** Compares with the last recorded transfer, so changes missed while Mira was down are reported too. */
@@ -204,13 +222,14 @@ export function restartMonitor(upsId: number): void {
   monitors.get(upsId)?.stop();
   monitors.delete(upsId);
   const ups = getUpsList().find(item => item.id === upsId);
-  if (!ups?.enabled) {
+  if (ups?.enabled) {
+    const monitor = new UpsMonitor(ups);
+    monitors.set(upsId, monitor);
+    monitor.start();
+  } else {
     forgetUps(upsId);
-    return;
   }
-  const monitor = new UpsMonitor(ups);
-  monitors.set(upsId, monitor);
-  monitor.start();
+  broadcast({ type: 'snapshots', data: getSnapshots() }); // Open tabs must notice it was disabled
 }
 
 export function startMonitors(): void {

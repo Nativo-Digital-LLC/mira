@@ -66,7 +66,7 @@ interface FakeNodeOptions {
 
 /** Fake SSH machine. A command containing "shutdown" drops the session and turns it off. */
 export async function startFakeNode({ log = [], name = 'node', ignoreShutdown = false }: FakeNodeOptions = {}) {
-  const machine = { commands: [] as string[], refuseLogins: 0, exitCode: 0, port: 0 };
+  const machine = { commands: [] as string[], refuseLogins: 0, exitCode: 0, delayMs: 0, port: 0, turnOff: () => {} };
   const server = new Server({ hostKeys: [hostKey()] }, client => {
     client.on('error', () => {});
     client.on('authentication', auth => {
@@ -83,10 +83,10 @@ export async function startFakeNode({ log = [], name = 'node', ignoreShutdown = 
         client.end();
         return;
       }
-      stream.exit(machine.exitCode);
-      stream.end();
+      setTimeout(() => { stream.exit(machine.exitCode); stream.end(); }, machine.delayMs);
     })));
   });
+  machine.turnOff = () => { server.close(); };
   machine.port = await listen(server as unknown as net.Server);
   return machine;
 }

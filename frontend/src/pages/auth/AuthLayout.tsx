@@ -1,51 +1,50 @@
-import { Alert, Form, Input } from 'antd';
-import type { ReactNode } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { PasswordField, TextField } from '../../components/Field';
+import { Logo } from '../../components/Logo';
+import { Notice } from '../../components/Notice';
+import { usePageTitle } from '../../hooks/usePageTitle';
 
 interface AuthLayoutProps {
   title: string;
   description: string;
   error?: string | null;
+  link?: { to: string; label: string };
   children: ReactNode;
 }
 
-/** Centered panel shared by the screens without a session. */
-export function AuthLayout({ title, description, error, children }: AuthLayoutProps) {
+/** Centered column shared by the screens without a session. */
+export function AuthLayout({ title, description, error, link, children }: AuthLayoutProps) {
+  usePageTitle(title);
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background p-4 font-body text-on-background">
-      <div className="w-full max-w-sm rounded border border-surface-container-highest bg-surface-container-low p-6">
-        <img src="/logo.svg" alt="Mira" className="mb-6 h-10" />
-        <h1 className="font-headline text-xl font-semibold">{title}</h1>
-        <p className="mb-6 mt-1 text-sm text-muted">{description}</p>
-        {error && <Alert type="error" showIcon title={error} className="!mb-4" />}
+    <main className="flex min-h-dvh items-center justify-center px-6 py-10">
+      <div className="w-full max-w-sm">
+        <Logo className="mb-8 text-3xl" />
+        <h1 className="text-3xl font-semibold">{title}</h1>
+        <p className="mt-1 mb-6 text-muted-foreground">{description}</p>
+        {error && <div className="mb-6"><Notice type="error" title={error} /></div>}
         {children}
+        {link && <Link to={link.to} className="mx-auto mt-4 flex min-h-11 w-fit items-center underline">{link.label}</Link>}
       </div>
     </main>
   );
 }
 
 export function EmailField() {
-  return (
-    <Form.Item name="email" label="Correo" rules={[{ required: true, message: 'Escribe tu correo' }, { type: 'email', message: 'El correo no es válido' }]}>
-      <Input type="email" autoComplete="username" />
-    </Form.Item>
-  );
+  return <TextField label="Correo" name="email" type="email" autoComplete="username" required />;
+}
+
+function checkMatch(event: FormEvent<HTMLDivElement>) {
+  const [password, confirm] = event.currentTarget.querySelectorAll('input');
+  confirm.setCustomValidity(password.value === confirm.value ? '' : 'Las contraseñas no coinciden');
 }
 
 /** New password with its confirmation. */
 export function NewPasswordFields() {
   return (
-    <>
-      <Form.Item name="password" label="Contraseña" extra="Mínimo 8 caracteres" rules={[{ required: true, message: 'Escribe una contraseña' }, { min: 8, message: 'Usa al menos 8 caracteres' }]}>
-        <Input.Password autoComplete="new-password" />
-      </Form.Item>
-      <Form.Item
-        name="confirm" label="Repite la contraseña" dependencies={['password']}
-        rules={[{ required: true, message: 'Repite la contraseña' }, ({ getFieldValue }) => ({
-          validator: (_, value) => (!value || value === getFieldValue('password') ? Promise.resolve() : Promise.reject(new Error('Las contraseñas no coinciden'))),
-        })]}
-      >
-        <Input.Password autoComplete="new-password" />
-      </Form.Item>
-    </>
+    <div className="space-y-5" onInput={checkMatch}>
+      <PasswordField label="Contraseña nueva" name="password" help="Mínimo 8 caracteres" autoComplete="new-password" minLength={8} required />
+      <PasswordField label="Repite la contraseña" autoComplete="new-password" required />
+    </div>
   );
 }
