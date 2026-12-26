@@ -1,92 +1,80 @@
-import { ConfigProvider, notification } from 'antd';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { Sidebar } from './components/Sidebar';
-import { Dashboard } from './pages/Dashboard';
-import { BatteryStatus } from './pages/BatteryStatus';
-import { PowerStatistics } from './pages/PowerStatistics';
-import { HistoryPage } from './pages/HistoryPage';
-import { EventsPage } from './pages/EventsPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { useUPSData } from './hooks/useUPSData';
-import { useEffect } from 'react';
+import { App as AntdApp, ConfigProvider, Spin } from 'antd';
+import esEs from 'antd/locale/es_ES';
+import { lazy, Suspense } from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { ConnectionBanner } from './components/ConnectionBanner';
 import { RequireAuth } from './components/RequireAuth';
-import { Login } from './pages/auth/Login';
-import { Setup } from './pages/auth/Setup';
+import { Sidebar, UpsSelector } from './components/Sidebar';
+import { AuthProvider } from './contexts/AuthProvider';
+import { useAuth } from './contexts/auth';
+import { useLiveUps } from './hooks/useLiveUps';
 import { ForgotPassword } from './pages/auth/ForgotPassword';
+import { Login } from './pages/auth/Login';
 import { ResetPassword } from './pages/auth/ResetPassword';
-import { useAuth } from './contexts/AuthContext';
+import { Setup } from './pages/auth/Setup';
+import { BatteryPage } from './pages/BatteryPage';
+import { EventsPage } from './pages/EventsPage';
+import { PowerPage } from './pages/PowerPage';
+import { antdTheme } from './theme';
 
-// Register Service Worker for push notifications
+// Charts and forms are the heaviest parts, so they load on demand
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const HistoryPage = lazy(() => import('./pages/HistoryPage'));
+const SettingsPage = lazy(() => import('./pages/settings/SettingsPage'));
+
+// Without HTTPS there are no service workers; Settings explains it
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker.register('/sw.js').catch(error => console.warn('Service worker:', error));
 }
 
-function MainLayout() {
-  const { token } = useAuth();
-  const { data, connected, error, parsed, history, events } = useUPSData(token);
-
-  useEffect(() => {
-    if (error && !connected) {
-      notification.error({
-        message: 'Conexión Perdida',
-        description: 'No se pudo contactar al backend del UPS. Reintentando...',
-        placement: 'bottomRight',
-        duration: 3,
-      });
-    }
-  }, [error, connected]);
-
+function MainLayout({ token }: { token: string }) {
+  const live = useLiveUps(token);
+  const data = live.snapshot?.data ?? null;
   return (
-    <div className="flex min-h-screen bg-background text-on-background font-body selection:bg-primary selection:text-on-primary">
-      <Sidebar data={data} events={events} />
-      
-      <main className="flex-1 md:ml-64 flex flex-col min-h-screen relative bg-industrial-gradient pb-20 md:pb-0">
-        
-        <div className="p-6 lg:p-10 space-y-10 max-w-7xl mx-auto w-full flex-1">
+    <div className="min-h-screen bg-background font-body text-on-background">
+      <Sidebar live={live} />
+      <main className="mx-auto max-w-7xl space-y-6 p-5 pb-24 md:ml-60 md:pb-8 lg:p-8">
+        <div className="md:hidden"><UpsSelector live={live} className="w-full" /></div>
+        <ConnectionBanner live={live} />
+        <Suspense fallback={<Spin className="block py-20" />}>
           <Routes>
-            <Route path="/" element={<Navigate to="/dashboard" replace />} />
-            <Route path="/dashboard" element={<Dashboard data={data} parsed={parsed} connected={connected} history={history} />} />
-            <Route path="/battery" element={<BatteryStatus data={data} parsed={parsed} connected={connected} />} />
-            <Route path="/power" element={<PowerStatistics data={data} parsed={parsed} connected={connected} />} />
-            <Route path="/history" element={<HistoryPage history={history} />} />
-            <Route path="/events" element={<EventsPage events={events} />} />
-            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/dashboard" element={<Dashboard ups={live.selected} snapshot={live.snapshot} history={live.history} />} />
+            <Route path="/battery" element={<BatteryPage data={data} />} />
+            <Route path="/power" element={<PowerPage data={data} />} />
+            <Route path="/history" element={<HistoryPage key={live.selected?.id} upsId={live.selected?.id} data={data} recent={live.history} />} />
+            <Route path="/events" element={<EventsPage events={live.events} />} />
+            <Route path="/settings/:tab?" element={<SettingsPage live={live} />} />
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
-        </div>
+        </Suspense>
       </main>
     </div>
   );
 }
 
+function PrivateArea() {
+  const { token } = useAuth();
+  return token && <MainLayout token={token} />;
+}
+
 function App() {
   return (
-    <ConfigProvider
-      theme={{
-          token: {
-            colorPrimary: '#77dd6d',
-            colorBgContainer: '#1a1c1e',
-            colorBgElevated: '#1a1c1e',
-            colorBgBase: '#121416',
-            colorText: '#e2e2e5',
-            colorTextSecondary: '#94a3b8',
-            colorTextPlaceholder: '#64748b',
-            colorBorder: 'rgba(255,255,255,0.1)',
-            colorBorderSecondary: 'rgba(255,255,255,0.06)',
-          },
-        }}
-    >
-      <BrowserRouter>
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          <Route path="/setup" element={<Setup />} />
-          <Route path="/forgot-password" element={<ForgotPassword />} />
-          <Route path="/reset-password" element={<ResetPassword />} />
-          
-          <Route element={<RequireAuth />}>
-            <Route path="/*" element={<MainLayout />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
+    <ConfigProvider theme={antdTheme} locale={esEs}>
+      <AntdApp>
+        <AuthProvider>
+          <BrowserRouter>
+            <Routes>
+              <Route path="/login" element={<Login />} />
+              <Route path="/setup" element={<Setup />} />
+              <Route path="/forgot-password" element={<ForgotPassword />} />
+              <Route path="/reset-password" element={<ResetPassword />} />
+              <Route element={<RequireAuth />}>
+                <Route path="/*" element={<PrivateArea />} />
+              </Route>
+            </Routes>
+          </BrowserRouter>
+        </AuthProvider>
+      </AntdApp>
     </ConfigProvider>
   );
 }

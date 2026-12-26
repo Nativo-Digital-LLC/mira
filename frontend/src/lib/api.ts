@@ -1,43 +1,36 @@
 export const API_EVENT_UNAUTHORIZED = 'api-unauthorized';
+export const TOKEN_KEY = 'ups_token';
 
-export async function apiFetch(path: string, options: RequestInit = {}) {
-  const token = localStorage.getItem('ups_token');
-  const headers: Record<string, string> = {
-    ...(options.headers as Record<string, string>),
-    ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-  };
-
-  // Don't override Content-Type if it's already set (e.g. for FormData)
-  if (!headers['Content-Type'] && !(options.body instanceof FormData)) {
-    headers['Content-Type'] = 'application/json';
-  }
-
-  const response = await fetch(path, { ...options, headers });
-
-  if (response.status === 401 || response.status === 403) {
-    window.dispatchEvent(new CustomEvent(API_EVENT_UNAUTHORIZED));
-  }
-
-  return response;
+async function readError(response: Response): Promise<string> {
+  const body: unknown = await response.json().catch(() => null); // Proxies answer with HTML
+  if (body && typeof body === 'object' && 'error' in body) return String(body.error);
+  return `El servidor respondió ${response.status}`;
 }
 
-export async function apiGet(path: string) {
-  const res = await apiFetch(path);
-  if (!res.ok) throw new Error(await res.text());
-  return res.json();
-}
-
-export async function apiPost(path: string, body: unknown) {
-  const res = await apiFetch(path, {
-    method: 'POST',
-    body: JSON.stringify(body),
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const token = localStorage.getItem(TOKEN_KEY);
+  const response = await fetch(path, {
+    method,
+    headers: {
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(await res.text());
-  return res.json();
+  if (!response.ok) {
+    const message = await readError(response);
+    if (response.status === 401 && token) window.dispatchEvent(new CustomEvent(API_EVENT_UNAUTHORIZED));
+    throw new Error(message);
+  }
+  return response.json();
 }
 
-export async function apiDelete(path: string) {
-  const res = await apiFetch(path, { method: 'DELETE' });
-  if (!res.ok) throw new Error(await res.text());
-  return res.json();
+/** Calls to the Mira API. They throw an Error with a message ready to show. */
+export const apiGet = <T>(path: string) => request<T>('GET', path);
+export const apiPost = <T = unknown>(path: string, body: unknown = {}) => request<T>('POST', path, body);
+export const apiDelete = (path: string, body?: unknown) => request('DELETE', path, body);
+
+/** Extracts a readable message from any thrown value. */
+export function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

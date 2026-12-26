@@ -1,20 +1,20 @@
-version: '3.8'
-
 services:
   mira:
     build:
       context: .
-      dockerfile: Dockerfile
     ports:
       - "80:80"
     environment:
-      # Modifica estos valores acorde a tu propia configuración de red:
-      - UPS_IP=${UPS_IP:-192.168.1.10}
+      # Opcional: primer UPS. También se pueden añadir desde Configuración → UPS
+      - UPS_IP=${UPS_IP:-}
       - UPS_PORT=${UPS_PORT:-3551}
       - POLL_INTERVAL_MS=${POLL_INTERVAL_MS:-2000}
-      - DATA_DIR=/app/data
-      # Si utilizas SMTP transaccional en lugar de Resend, especifícalo aquí.
-      # - JWT_SECRET=tu-secreto-aleatorio (Opcional: el sistema genera uno e inserta en db.sqlite por defecto)
+      # Dirección con la que abres Mira. Necesaria para recuperar la contraseña por correo
+      - PUBLIC_URL=${PUBLIC_URL:-}
+      # Opcionales, ver README
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+      - METRICS_TOKEN=${METRICS_TOKEN:-}
+      - SENTRY_DSN=${SENTRY_DSN:-}
     volumes:
       - ups-data:/app/data
     restart: unless-stopped

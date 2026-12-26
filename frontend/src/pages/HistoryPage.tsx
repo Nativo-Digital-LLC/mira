@@ -1,88 +1,76 @@
-import { useState } from 'react';
-import type { HistoryEntry } from '../hooks/useUPSData';
-import { HistoryCharts } from '../components/HistoryCharts';
+import { Alert, Segmented } from 'antd';
+import { useEffect, useState } from 'react';
+import { Card, PageHeader, Reading } from '../components/Card';
+import { HistoryChart } from '../components/HistoryChart';
+import { useNow } from '../hooks/useNow';
+import { apiGet, getErrorMessage } from '../lib/api';
+import { formatNumber, parseNumber, type HistoryEntry, type UpsVariables } from '../lib/ups';
+import { chartColors } from '../theme';
 
+const HOUR_MS = 60 * 60_000;
 const RANGES = [
-  { label: '1 hora', value: 1 },
-  { label: '6 horas', value: 6 },
-  { label: '12 horas', value: 12 },
-  { label: '24 horas', value: 24 },
+  { value: 1, label: '1 hora' }, { value: 6, label: '6 horas' }, { value: 24, label: '24 horas' },
+  { value: 24 * 7, label: '7 días' }, { value: 24 * 30, label: '30 días' }, { value: 24 * 365, label: '1 año' },
 ];
 
-interface Props {
-  history: HistoryEntry[];
+/** Loads hourly averages for ranges longer than a day. */
+function useHourlyHistory(upsId: number | undefined, hours: number) {
+  const [result, setResult] = useState<{ hours: number; entries: HistoryEntry[]; error?: string } | null>(null);
+  useEffect(() => {
+    if (!upsId || hours <= 24) return;
+    let isStale = false;
+    apiGet<HistoryEntry[]>(`/api/history?ups=${upsId}&hours=${hours}`).then(
+      entries => { if (!isStale) setResult({ hours, entries }); },
+      error => { if (!isStale) setResult({ hours, entries: [], error: getErrorMessage(error) }); },
+    );
+    return () => { isStale = true; };
+  }, [upsId, hours]);
+  return result?.hours === hours ? result : null;
 }
 
-export function HistoryPage({ history }: Props) {
-  const [range, setRange] = useState(6);
+interface HistoryPageProps {
+  upsId: number | undefined;
+  data: UpsVariables | null;
+  /** One-minute entries of the last 24 hours */
+  recent: HistoryEntry[];
+}
 
-  const cutoff = Date.now() - range * 60 * 60 * 1000;
-  const filtered = history.filter(e => e.timestamp >= cutoff);
+/** Charts of the past readings, from one hour to one year. */
+export default function HistoryPage({ upsId, data, recent }: HistoryPageProps) {
+  const [hours, setHours] = useState(6);
+  const now = useNow();
+  const hourly = useHourlyHistory(upsId, hours);
+  const entries = hours <= 24 ? recent.filter(entry => entry.timestamp >= now - hours * HOUR_MS) : hourly?.entries ?? [];
 
-  // Uptime percentage (ONLINE status)
-  const onlineCount = filtered.filter(e => e.status.includes('ONLINE')).length;
-  const uptime = filtered.length > 0 ? ((onlineCount / filtered.length) * 100).toFixed(1) : '—';
-
-  // Avg load
-  const avgLoad = filtered.length > 0
-    ? (filtered.reduce((a, b) => a + b.loadpct, 0) / filtered.length).toFixed(1)
-    : '—';
-
-  // Min battery
-  const minBat = filtered.length > 0
-    ? Math.min(...filtered.map(e => e.bcharge)).toFixed(1)
-    : '—';
+  const onlineRatio = entries.length
+    ? entries.reduce((sum, entry) => sum + (entry.online_ratio ?? Number(/\bONLINE\b/.test(entry.status ?? ''))), 0) / entries.length : null;
+  const charges = entries.map(entry => entry.bcharge_min ?? entry.bcharge).filter(value => value !== null);
+  const minCharge = charges.length ? Math.min(...charges) : null;
 
   return (
     <>
-      <header className="flex flex-col mb-8 pb-4 border-b border-outline-variant/10">
-        <h2 className="text-on-surface-variant font-headline text-sm tracking-tight mb-2">Historial de Datos</h2>
-        <p className="text-slate-500 text-xs">Métricas históricas registradas cada 1 minuto — últimas {range} horas</p>
-      </header>
-
-      {/* Stats strip */}
-      <div className="grid grid-cols-3 gap-4 mb-8">
-        <div className="bg-surface-container-low p-4 rounded-sm border border-outline-variant/5">
-          <p className="text-[10px] text-slate-500 uppercase font-bold mb-1">Disponibilidad</p>
-          <p className="text-2xl font-headline font-bold text-[#77dd6d] mono-nums">{uptime}<span className="text-sm font-normal text-slate-500 ml-1">%</span></p>
-          <p className="text-[10px] text-slate-600 mt-1">{filtered.length} registros analizados</p>
-        </div>
-        <div className="bg-surface-container-low p-4 rounded-sm border border-outline-variant/5">
-          <p className="text-[10px] text-slate-500 uppercase font-bold mb-1">Carga Promedio</p>
-          <p className="text-2xl font-headline font-bold text-blue-400 mono-nums">{avgLoad}<span className="text-sm font-normal text-slate-500 ml-1">%</span></p>
-          <p className="text-[10px] text-slate-600 mt-1">del período seleccionado</p>
-        </div>
-        <div className="bg-surface-container-low p-4 rounded-sm border border-outline-variant/5">
-          <p className="text-[10px] text-slate-500 uppercase font-bold mb-1">Batería Mínima</p>
-          <p className="text-2xl font-headline font-bold mono-nums" style={{ color: parseFloat(minBat) < 20 ? '#ef4444' : '#e2e2e5' }}>
-            {minBat}<span className="text-sm font-normal text-slate-500 ml-1">%</span>
-          </p>
-          <p className="text-[10px] text-slate-600 mt-1">carga más baja registrada</p>
-        </div>
+      <PageHeader title="Historial" description={hours <= 24 ? 'Una lectura por minuto' : 'Promedios por hora'} />
+      <div className="overflow-x-auto"><Segmented value={hours} onChange={setHours} options={RANGES} /></div>
+      {hourly?.error && <Alert type="error" showIcon title="No se pudo cargar el historial" description={hourly.error} />}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Card title="Tiempo con red eléctrica">
+          <Reading value={formatNumber(onlineRatio === null ? null : onlineRatio * 100, 2)} unit="%" />
+          <p className="mt-2 text-sm text-muted">Solo cuenta las lecturas guardadas</p>
+        </Card>
+        <Card title="Carga mínima de la batería">
+          <Reading value={formatNumber(minCharge, 0)} unit="%" tone={minCharge !== null && minCharge < 20 ? 'bad' : 'normal'} />
+        </Card>
       </div>
-
-      {/* Range selector */}
-      <div className="flex gap-2 mb-6">
-        {RANGES.map(r => (
-          <button
-            key={r.value}
-            onClick={() => setRange(r.value)}
-            className={`px-3 py-1.5 rounded text-xs font-bold transition-all ${
-              range === r.value
-                ? 'bg-[#77dd6d]/20 text-[#77dd6d] border border-[#77dd6d]/40'
-                : 'bg-surface-container-low text-slate-500 border border-outline-variant/10 hover:text-slate-200'
-            }`}
-          >
-            {r.label}
-          </button>
-        ))}
-        <div className="ml-auto text-[10px] text-slate-600 self-center font-mono">
-          {filtered.length} / {history.length} entradas mostradas
-        </div>
+      <div className="grid gap-4 xl:grid-cols-2">
+        <HistoryChart title="Carga de la batería" entries={entries} field="bcharge" color={chartColors.battery} unit="%" isPercent />
+        <HistoryChart title="Autonomía estimada" entries={entries} field="timeleft" color={chartColors.battery} unit="min" />
+        <HistoryChart title="Consumo" entries={entries} field="loadpct" color={chartColors.load} unit="%" isPercent />
+        <HistoryChart
+          title="Voltaje de entrada" entries={entries} field="linev" color={chartColors.line} unit="V"
+          limits={[parseNumber(data?.LOTRANS), parseNumber(data?.HITRANS)]}
+        />
+        <HistoryChart title="Voltaje de la batería" entries={entries} field="battv" color={chartColors.batteryVoltage} unit="V" />
       </div>
-
-      {/* Charts */}
-      <HistoryCharts history={history} range={range} />
     </>
   );
 }

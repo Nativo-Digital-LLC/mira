@@ -1,23 +1,16 @@
-// Mira — Service Worker for Push Notifications
-self.addEventListener('push', (event) => {
+// Service worker: only shows push alerts
+self.addEventListener('push', event => {
   const data = event.data ? event.data.json() : {};
-  const title = data.title || '⚡ Mira';
-  const options = {
-    body: data.body || 'Notificación del sistema UPS',
-    icon: '/favicon.ico',
-    badge: '/favicon.ico',
-    vibrate: [200, 100, 200],
-    data: { url: '/' },
-  };
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(self.registration.showNotification(data.title || 'Mira', {
+    body: data.body || 'Alerta del UPS',
+    icon: '/logo.svg',
+  }));
 });
 
-self.addEventListener('notificationclick', (event) => {
+self.addEventListener('notificationclick', event => {
   event.notification.close();
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      if (clientList.length > 0) return clientList[0].focus();
-      return clients.openWindow(event.notification.data?.url || '/');
-    })
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+      .then(clients => (clients.length ? clients[0].focus() : self.clients.openWindow('/events'))),
   );
 });

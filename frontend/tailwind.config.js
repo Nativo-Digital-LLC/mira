@@ -54,12 +54,13 @@ export default {
         "secondary-container": "#45474b",
         "surface-container": "#1e2022",
         "surface-container-low": "#1a1c1e",
-        "outline-variant": "#3f4a3b"
+        "outline-variant": "#3f4a3b",
+        "muted": "#a3adb8"
       },
       fontFamily: {
-        "headline": ["Space Grotesk", "sans-serif"],
-        "body": ["Inter", "sans-serif"],
-        "label": ["Inter", "sans-serif"]
+        "headline": ["Space Grotesk Variable", "sans-serif"],
+        "body": ["Inter Variable", "sans-serif"],
+        "label": ["Inter Variable", "sans-serif"]
       },
       borderRadius: {
         "DEFAULT": "0.125rem",

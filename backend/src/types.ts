@@ -1,39 +1,18 @@
-export interface ApcUpsStatusProps {
-    APC: string;
-    DATE: string;
-    HOSTNAME: string;
-    VERSION: string;
-    UPSNAME: string;
-    CABLE: string;
-    DRIVER: string;
-    UPSMODE: string;
-    STARTTIME: string;
-    MODEL: string;
-    STATUS: string;
-    LINEV: string;
-    LOADPCT: string;
-    BCHARGE: string;
-    TIMELEFT: string;
-    MBATTCHG: string;
-    MINTIMEL: string;
-    MAXTIME: string;
-    SENSE: string;
-    LOTRANS: string;
-    HITRANS: string;
-    ALARMDEL: string;
-    BATTV: string;
-    LASTXFER: string;
-    NUMXFERS: string;
-    TONBATT: string;
-    CUMONBATT: string;
-    XOFFBATT: string;
-    SELFTEST: string;
-    STATFLAG: string;
-    SERIALNO: string;
-    BATTDATE: string;
-    NOMINV: string;
-    NOMBATTV: string;
-    NOMPOWER: string;
-    FIRMWARE: string;
-    "END APC": string;
+/** Raw UPS variables, using apcupsd names regardless of the source. */
+export type UpsStatus = Record<string, string | undefined>;
+
+/** Parses the leading number of a UPS value ("120.0 Volts"). Null when missing or invalid. */
+export function parseNumber(value?: string): number | null {
+  const parsed = parseFloat(value ?? '');
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** True while the UPS runs on battery. */
+export function isOnBattery(status: UpsStatus): boolean {
+  return /\bONBATT\b/.test(status.STATUS ?? '');
+}
+
+/** True while the UPS is fed by the mains. */
+export function isOnline(status: UpsStatus): boolean {
+  return /\bONLINE\b/.test(status.STATUS ?? '') && !isOnBattery(status);
 }

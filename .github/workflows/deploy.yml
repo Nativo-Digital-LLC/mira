@@ -6,7 +6,11 @@ on:
       - 'v*.*.*'   # e.g. v1.0.1
 
 jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
   build-and-push:
+    needs: check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code

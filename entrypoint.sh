@@ -1,17 +1,22 @@
 #!/bin/sh
-set -e
+# Runs the backend and nginx. If either one dies the container exits, so Docker restarts it.
 
-echo "[entrypoint] Starting Mira..."
-
-# ── Start Node backend ────────────────────────────────────────────────────────
-cd /app/backend
 node dist/index.js &
-BACKEND_PID=$!
-echo "[entrypoint] Backend started (PID $BACKEND_PID)"
+NODE_PID=$!
+nginx -g "daemon off;" &
+NGINX_PID=$!
 
-# ── Give the backend a moment to initialize ───────────────────────────────────
-sleep 1
+stop() {
+  trap '' TERM INT
+  kill -TERM "$NODE_PID" "$NGINX_PID" 2>/dev/null
+  wait "$NODE_PID" "$NGINX_PID"
+  exit "$1"
+}
+trap 'stop 0' TERM INT
 
-# ── Start Nginx in foreground ─────────────────────────────────────────────────
-echo "[entrypoint] Starting Nginx..."
-exec nginx -g "daemon off;"
+while kill -0 "$NODE_PID" 2>/dev/null && kill -0 "$NGINX_PID" 2>/dev/null; do
+  sleep 2 &
+  wait $!
+done
+echo "[entrypoint] A process stopped unexpectedly" >&2
+stop 1

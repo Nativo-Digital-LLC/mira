@@ -1,114 +1,85 @@
+import { Select } from 'antd';
+import { BarChart3, BatteryCharging, History, LayoutDashboard, LogOut, Settings, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
-import type { UPSData } from '../hooks/useUPSData';
-import type { UPSEvent } from '../hooks/useUPSData';
-import { useAuth } from '../contexts/AuthContext';
-import { LogoutOutlined } from '@ant-design/icons';
+import { useAuth } from '../contexts/auth';
+import type { LiveUps } from '../hooks/useLiveUps';
+import { useNow } from '../hooks/useNow';
+import { formatStatus } from '../lib/ups';
 
-interface Props {
-  data: UPSData | null;
-  events?: UPSEvent[];
+const DAY_MS = 24 * 60 * 60_000;
+
+const LINKS: { to: string; label: string; icon: LucideIcon }[] = [
+  { to: '/dashboard', label: 'Resumen', icon: LayoutDashboard },
+  { to: '/battery', label: 'Batería', icon: BatteryCharging },
+  { to: '/power', label: 'Energía', icon: BarChart3 },
+  { to: '/history', label: 'Historial', icon: History },
+  { to: '/events', label: 'Eventos', icon: TriangleAlert },
+  { to: '/settings', label: 'Configuración', icon: Settings },
+];
+
+function getStatusText({ isServerReachable, snapshot }: LiveUps): string {
+  if (isServerReachable === false) return 'Sin conexión';
+  if (!snapshot?.data) return 'Sin datos';
+  return snapshot.connected ? formatStatus(snapshot.data.STATUS) : 'Sin comunicación';
 }
 
-export function Sidebar({ data, events = [] }: Props) {
+/** Lets the user choose which UPS to look at. Hidden when there is only one. */
+export function UpsSelector({ live, className }: { live: LiveUps; className?: string }) {
+  if (!live.selected || !live.upsList || live.upsList.length < 2) return null;
+  return (
+    <Select
+      aria-label="UPS" className={className} value={live.selected.id} onChange={live.select}
+      options={live.upsList.map(ups => ({ value: ups.id, label: ups.name }))}
+    />
+  );
+}
+
+/** Main navigation: side column on desktop, bottom bar on mobile. */
+export function Sidebar({ live }: { live: LiveUps }) {
   const { logout } = useAuth();
-  const isOnline = data?.STATUS?.includes('ONLINE');
-  const criticalCount = events.filter(e => e.severity === 'critical').length;
-
-  const navLinkClass = ({ isActive }: { isActive: boolean }) =>
-    isActive
-      ? "flex items-center gap-3 px-6 py-3 text-[#77dd6d] border-r-2 border-[#77dd6d] bg-[#121416] transition-all duration-200 ease-in-out font-['Inter'] text-sm font-medium"
-      : "flex items-center gap-3 px-6 py-3 text-slate-500 hover:text-slate-200 hover:bg-[#282a2c] transition-all duration-200 ease-in-out font-['Inter'] text-sm font-medium";
-
-  const mobileNavLinkClass = ({ isActive }: { isActive: boolean }) =>
-    isActive
-      ? "flex flex-col items-center gap-1 text-[#77dd6d]"
-      : "flex flex-col items-center gap-1 text-slate-500";
+  const now = useNow(60_000);
+  const criticalCount = live.events.filter(event => event.severity === 'critical' && now - event.timestamp < DAY_MS).length;
+  const badge = criticalCount > 0 && (
+    <span className="rounded bg-error px-1.5 text-xs font-semibold text-on-error" title="Eventos críticos en las últimas 24 horas">
+      {criticalCount > 99 ? '99+' : criticalCount}
+      <span className="sr-only"> críticos en 24 horas</span>
+    </span>
+  );
 
   return (
     <>
-      <aside className="hidden md:flex flex-col h-screen w-64 left-0 border-r border-[#3f4a3b]/15 bg-[#1a1c1e] py-4 fixed z-50">
-        <div className="px-6 mb-8">
+      <aside className="fixed inset-y-0 left-0 hidden w-60 flex-col border-r border-surface-container-highest bg-surface-container-low py-5 md:flex">
+        <div className="mb-6 space-y-3 px-5">
           <img src="/logo.svg" alt="Mira" className="h-8" />
-          <div className="text-[10px] uppercase tracking-widest text-slate-500 font-bold mt-1">
-            {isOnline ? 'Online' : 'On Battery'} - {data?.LINEV || 'N/A'}
-          </div>
+          <p className="text-sm text-muted">{getStatusText(live)}</p>
+          <UpsSelector live={live} className="w-full" />
         </div>
-        <nav className="flex-1 space-y-1">
-          <NavLink to="/dashboard" className={navLinkClass}>
-            <span className="material-symbols-outlined mr-3" data-icon="dashboard">dashboard</span>
-            <span className="font-medium text-sm">Resumen</span>
-          </NavLink>
-          <NavLink to="/battery" className={navLinkClass}>
-            <span className="material-symbols-outlined mr-3" data-icon="battery_charging_full">battery_charging_full</span>
-            <span className="font-medium text-sm">Estado de Batería</span>
-          </NavLink>
-          <NavLink to="/power" className={navLinkClass}>
-            <span className="material-symbols-outlined mr-3" data-icon="bar_chart">bar_chart</span>
-            <span className="font-medium text-sm">Estadísticas de Energía</span>
-          </NavLink>
-          <NavLink to="/history" className={navLinkClass}>
-            <span className="material-symbols-outlined mr-3" data-icon="analytics">analytics</span>
-            <span className="font-medium text-sm">Historial</span>
-          </NavLink>
-          <NavLink to="/events" className={navLinkClass}>
-            <span className="material-symbols-outlined mr-3" data-icon="warning_amber">warning_amber</span>
-            <span className="font-medium text-sm flex-1">Eventos</span>
-            {criticalCount > 0 && (
-              <span className="text-[9px] font-black bg-red-500 text-white rounded-full px-1.5 py-0.5 min-w-[18px] text-center leading-none">
-                {criticalCount}
-              </span>
-            )}
-          </NavLink>
-          <NavLink to="/settings" className={navLinkClass}>
-            <span className="material-symbols-outlined mr-3" data-icon="settings">settings</span>
-            <span className="font-medium text-sm">Configuración</span>
-          </NavLink>
+        <nav aria-label="Principal" className="flex-1">
+          {LINKS.map(({ to, label, icon: Icon }) => (
+            <NavLink
+              key={to} to={to}
+              className={({ isActive }) => `flex items-center gap-3 border-l-2 px-5 py-2.5 text-sm font-medium transition-colors ${
+                isActive ? 'border-primary bg-surface-container text-primary' : 'border-transparent text-muted hover:bg-surface-container hover:text-on-surface'}`}
+            >
+              <Icon size={18} aria-hidden /> <span className="flex-1">{label}</span> {to === '/events' && badge}
+            </NavLink>
+          ))}
         </nav>
-        <div className="px-6 mt-auto mb-4 space-y-4">
-          <button
-            onClick={logout}
-            className="flex items-center gap-3 px-4 py-2 w-full text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-colors rounded-lg font-['Inter'] text-sm font-medium border border-red-500/20"
-          >
-            <LogoutOutlined />
-            <span>Cerrar Sesión</span>
-          </button>
-          <div className="p-3 rounded bg-surface-container-lowest border border-outline-variant/10 text-center">
-            <span className="text-[10px] text-slate-500 uppercase font-bold">Controlador:</span>
-            <p className="text-xs text-on-surface truncate">{data?.DRIVER || 'N/A'}</p>
-          </div>
-        </div>
+        <button type="button" onClick={logout} className="mx-5 flex items-center gap-3 rounded px-3 py-2 text-sm font-medium text-muted transition-colors hover:bg-surface-container hover:text-on-surface">
+          <LogOut size={18} aria-hidden /> Cerrar sesión
+        </button>
       </aside>
 
-      {/* Mobile Navigation */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-[#121416] flex justify-around items-center py-3 z-50 border-t border-outline-variant/10 pb-6">
-        <NavLink to="/dashboard" className={mobileNavLinkClass}>
-          <span className="material-symbols-outlined" data-icon="dashboard">dashboard</span>
-        </NavLink>
-        <NavLink to="/battery" className={mobileNavLinkClass}>
-          <span className="material-symbols-outlined" data-icon="battery_charging_full">battery_charging_full</span>
-        </NavLink>
-        <NavLink to="/power" className={mobileNavLinkClass}>
-          <span className="material-symbols-outlined" data-icon="bar_chart">bar_chart</span>
-        </NavLink>
-        <NavLink to="/history" className={mobileNavLinkClass}>
-          <span className="material-symbols-outlined" data-icon="analytics">analytics</span>
-        </NavLink>
-        <NavLink to="/events" className={mobileNavLinkClass}>
-          <div className="relative">
-            <span className="material-symbols-outlined" data-icon="warning_amber">warning_amber</span>
-            {criticalCount > 0 && (
-              <span className="absolute -top-1 -right-1 text-[8px] font-black bg-red-500 text-white rounded-full w-3.5 h-3.5 flex items-center justify-center">
-                {criticalCount > 9 ? '9+' : criticalCount}
-              </span>
-            )}
-          </div>
-        </NavLink>
-        <NavLink to="/settings" className={mobileNavLinkClass}>
-          <span className="material-symbols-outlined" data-icon="settings">settings</span>
-        </NavLink>
-        <button onClick={logout} className="flex flex-col items-center gap-1 text-red-400">
-          <span className="material-symbols-outlined" data-icon="logout">logout</span>
-        </button>
+      <nav aria-label="Principal" className="fixed inset-x-0 bottom-0 z-10 flex border-t border-surface-container-highest bg-surface-container-low pb-[env(safe-area-inset-bottom)] md:hidden">
+        {LINKS.map(({ to, label, icon: Icon }) => (
+          <NavLink
+            key={to} to={to} aria-label={to === '/events' && criticalCount ? `${label}, ${criticalCount} críticos` : label}
+            className={({ isActive }) => `relative flex h-14 flex-1 items-center justify-center ${isActive ? 'text-primary' : 'text-muted'}`}
+          >
+            <Icon size={22} aria-hidden />
+            {to === '/events' && criticalCount > 0 && <span className="absolute right-1/4 top-3 h-2 w-2 rounded bg-error" />}
+          </NavLink>
+        ))}
       </nav>
     </>
   );

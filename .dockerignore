@@ -23,3 +23,8 @@
 
 # Artifacts directory
 *.md
+
+# Local data and build output
+**/dist
+backend/data
+backend/test
